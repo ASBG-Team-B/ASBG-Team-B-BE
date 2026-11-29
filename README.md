@@ -16,7 +16,9 @@
 [Client] ──(POST)──> [ECS API] ──(SendMessage)──> [Amazon SQS] ──(ReceiveMessage)──> [ECS Worker]
 ```
 
-2. 폴더 구조
+## 2. 폴더 구조
+---
+
 ```
 work/
  ├── ECS/
@@ -30,7 +32,9 @@ work/
       └── SqsQueueClient.java # AWS SDK SqsClient 래퍼
 ```
 
-3. 개발 및 네이밍 규칙
+## 3. 개발 및 네이밍 규칙
+---
+
 팀 프로젝트 병합 시 충돌을 방지하고 역할을 명확히 구분하기 위해 아래 규칙을 따릅니다.
 
 클래스 및 DTO 네이밍
