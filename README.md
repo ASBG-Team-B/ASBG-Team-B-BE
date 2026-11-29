@@ -18,16 +18,16 @@
 
 2. 폴더 구조
 ```
-ecs-sqs/
- ├── README.md                        # 모듈 구조 및 컨벤션 안내
- ├── dto/
- │    └── ReservationQueueMessage.java # API ↔ SQS ↔ Worker 간 전달 메시지 모델
- ├── sqs/
- │    └── SqsQueueClient.java          # AWS SDK SqsClient 래퍼 (발행 · 폴링 · 삭제)
- ├── api/
- │    └── ReservationApiController.java # 예매 접수 REST API 컨트롤러
- └── worker/
-      └── ReservationSqsWorker.java     # SQS 메시지 소비 및 워커 실행 루프
+work/
+ ├── ECS/
+ │    ├── api/
+ │    │    ├── ReservationApiController.java # 예매 접수 REST API 컨트롤러
+ │    │    └── dto/
+ │    │         └── ReservationCreateRequest.java # DTO 1개로 통합
+ │    └── worker/
+ │         └── ReservationSqsWorker.java # SQS 메시지 소비 및 워커 실행 루프
+ └── SQS/
+      └── SqsQueueClient.java # AWS SDK SqsClient 래퍼
 ```
 
 3. 개발 및 네이밍 규칙
