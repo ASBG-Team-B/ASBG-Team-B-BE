@@ -60,5 +60,6 @@ API 요청 DTO(*Request)와 큐 전달 DTO(*Message)는 목적에 따라 분리�
 환경 변수 분리
 
 queueUrl, AWS 리전 등 인프라 설정값은 코드에 하드코딩하지 않고 환경 변수 또는 application.yml로 주입받습니다.
+
 ---
 
