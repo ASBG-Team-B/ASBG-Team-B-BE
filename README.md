@@ -17,7 +17,7 @@
 ```
 
 2. 폴더 구조
-Plaintext
+```
 ecs-sqs/
  ├── README.md                        # 모듈 구조 및 컨벤션 안내
  ├── dto/
@@ -28,6 +28,8 @@ ecs-sqs/
  │    └── ReservationApiController.java # 예매 접수 REST API 컨트롤러
  └── worker/
       └── ReservationSqsWorker.java     # SQS 메시지 소비 및 워커 실행 루프
+```
+
 3. 개발 및 네이밍 규칙
 팀 프로젝트 병합 시 충돌을 방지하고 역할을 명확히 구분하기 위해 아래 규칙을 따릅니다.
 
