@@ -15,9 +15,10 @@
 ```text
 [Client] ──(POST)──> [ECS API] ──(SendMessage)──> [Amazon SQS] ──(ReceiveMessage)──> [ECS Worker]
 ```
+---
+
 
 ## 2. 폴더 구조
----
 
 ```
 work/
@@ -32,8 +33,9 @@ work/
       └── SqsQueueClient.java # AWS SDK SqsClient 래퍼
 ```
 
-## 3. 개발 및 네이밍 규칙
 ---
+
+## 3. 개발 및 네이밍 규칙
 
 팀 프로젝트 병합 시 충돌을 방지하고 역할을 명확히 구분하기 위해 아래 규칙을 따릅니다.
 
@@ -58,3 +60,5 @@ API 요청 DTO(*Request)와 큐 전달 DTO(*Message)는 목적에 따라 분리�
 환경 변수 분리
 
 queueUrl, AWS 리전 등 인프라 설정값은 코드에 하드코딩하지 않고 환경 변수 또는 application.yml로 주입받습니다.
+---
+
