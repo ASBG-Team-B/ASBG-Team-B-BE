@@ -14,6 +14,7 @@
 
 ```text
 [Client] ──(POST)──> [ECS API] ──(SendMessage)──> [Amazon SQS] ──(ReceiveMessage)──> [ECS Worker]
+```
 
 2. 폴더 구조
 Plaintext
