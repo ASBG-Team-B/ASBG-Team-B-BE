@@ -7,7 +7,7 @@ import static org.mockito.Mockito.*;
 import com.ticketing.messaging.EventType;
 import com.ticketing.messaging.InMemoryQueuePublisher;
 import com.ticketing.messaging.ReservationMessage;
-import com.ticketing.stock.RetryableDeductionException;
+import com.ticketing.stock.RetryableStockException;
 import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -37,7 +37,7 @@ class ReservationSqsWorkerTest {
 
     @Test
     void 계속_실패하면_3번_수신_후_DLQ로_이동한다() throws Exception {
-        when(processor.process(any())).thenThrow(new RetryableDeductionException("충돌", null));
+        when(processor.process(any())).thenThrow(new RetryableStockException("충돌", null));
         queue.publish(message("R2"));
 
         for (int i = 0; i < 3; i++) {
@@ -52,8 +52,8 @@ class ReservationSqsWorkerTest {
     @Test
     void 두번_실패해도_세번째에_성공하면_DLQ로_가지_않는다() throws Exception {
         when(processor.process(any()))
-                .thenThrow(new RetryableDeductionException("충돌", null))
-                .thenThrow(new RetryableDeductionException("충돌", null))
+                .thenThrow(new RetryableStockException("충돌", null))
+                .thenThrow(new RetryableStockException("충돌", null))
                 .thenReturn(true);
         queue.publish(message("R3"));
 
