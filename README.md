@@ -91,30 +91,30 @@ ticket-ecs-sqs-work/
  └── work/                               # 초안/참고용 작업 디렉토리 (com/ticketing 및 ECS/SQS 초안 포함)
   ```
 
- ## 4. 개발 및 네이밍 규칙
+## 4. 개발 및 네이밍 규칙
+_팀 병합 충돌 방지와 역할 분리를 위해 아래 규칙을 따릅니다._
 
-팀 프로젝트 병합 시 충돌을 방지하고 역할을 명확히 구분하기 위해 아래 규칙을 따릅니다.
+🏷️ 클래스 및 DTO 네이밍
 
-### 클래스 및 DTO 네이밍
-* 파일명·클래스명에 작성자 이름을 넣지 않고 도메인(`Reservation`, `Stock`, `Dlq` 등) + 역할 접미사(`Request`, `Response`, `Message`, `Controller`, `Service`, `Repository`, `Worker`, `Exception`)로 표기합니다.
-* API 요청/응답 DTO(`*Request`, `*Response`)와 큐/메시지 전달 객체(`*Message`, `QueueEnvelope`)는 목적에 따라 분리합니다.
+○ 작성자명 배제, 도메인 + 역할 접미사 사용
 
-### 패키지 및 브랜치 분리 원칙
-* 메인 실행 코드는 `com.ticketing` 루트 패키지 아래 도메인(`reservation`, `stock`, `dlq`, `messaging`, `worker`, `infra/dynamo`, `common`)별로 분리하며, 브랜치(`feat/ecs-sqs-worker` 등) 단위로 작업합니다.
-* `work/` 디렉토리는 초안·참고용 작업 공간으로 구분하고, 메인 적용 코드와 혼동되지 않도록 관리합니다.
-* 팀 통합 시 루트 패키지나 환경 설정이 확정되면 `package` 선언부와 프로퍼티 키를 일괄 정리합니다.
+○ API DTO(*Request/*Response)와 큐 메시지(*Message/QueueEnvelope) 분리
 
-### 예외 처리 및 응답 규칙
-* **도메인·비즈니스 예외 (`BusinessException`, `ErrorCode`):** 잘못된 요청, 상태 전이 불가, 존재하지 않는 리소스, 매진/만료/중복 처리 등 비즈니스 예외는 `BusinessException`과 `ErrorCode`로 명시해 던집니다.
-* **전역 예외 처리 (`GlobalExceptionHandler`):** 컨트롤러에서 개별 `try-catch`를 남발하기보다 `GlobalExceptionHandler`로 일원화해 일관된 `ApiResponse` 에러 포맷과 로그를 남깁니다.
-* **일시적 경합·재시도 예외 (`RetryableStockException`):** DynamoDB 샤드 경합 등 일시적 충돌은 재시도 가능한 예외(`RetryableStockException`)로 구분해 잘못된 매진(`SOLD_OUT`) 판정을 막습니다.
-* **멱등성 및 상태 전이 보호:** 중복 메시지·중복 복구·결제/만료 경합 등은 조건부 쓰기(`TransactWriteItems`, `markPaid`, `stock_deductions` 기록 등)와 상태 검증으로 중복 반영을 차단합니다.
+📂 패키지 및 브랜치 분리
+○ com.ticketing 도메인별 분리 및 feat/ecs-sqs-worker 브랜치 작업
+○ work/ 초안 분리, 병합 시 패키지·설정 일괄 정리
 
-### 메시지 처리 및 워커 규칙
-* **정상 처리:** `Worker`에서 비즈니스 로직이 예외 없이 완료된 경우에만 메시지를 삭제(`deleteMessage`)해 큐에서 제거합니다.
-* **실패 처리:** 처리 중 예외가 발생하면 메시지를 삭제하지 않고 남겨 SQS 가시성 타임아웃(Visibility Timeout) 경과 후 재시도되거나, 재시도 횟수 초과 시 DLQ로 격리되도록 합니다.
-* **DLQ 관리:** 격리된 이벤트는 `DlqController` / `DlqService`를 통해 조회, 재처리(`retry`), 삭제할 수 있도록 관리합니다.
+🚨 예외 처리 및 응답 규칙
+○ 비즈니스 예외(BusinessException, ErrorCode) 명시
+○ GlobalExceptionHandler로 ApiResponse 포맷·로그 통합
+○ RetryableStockException으로 일시 경합 분리 (SOLD_OUT 오판 방지)
+○ 조건부 쓰기(TransactWriteItems, markPaid, stock_deductions)·상태 검증으로 중복 방지
 
-### 환경 변수 및 설정 분리
-* AWS 리전, DynamoDB 테이블명, Redis 호스트/포트, SQS 큐/DLQ URL, 저장소 모드(`TICKETING_STORAGE: memory | dynamodb`) 등 환경 의존 값은 코드에 하드코딩하지 않고 `application.properties` 및 환경 변수로 주입받습니다.
-* 로컬 기본값(`memory`, `localhost`)은 유지하되, AWS/ECS 실행 환경에서는 환경 변수로 실제 리소스 주소를 주입합니다.
+⚙️ 메시지 처리 및 워커 규칙
+○ 성공 시만 deleteMessage 삭제
+○ 실패 시 미삭제(가시성 타임아웃 후 재시도·DLQ 이동)
+○ DlqController / DlqService로 조회·재시도·삭제
+
+🔧 환경 변수 및 설정 분리
+○ 인프라 설정·TICKETING_STORAGE 하드코딩 금지, application.properties·환경 변수 주입
+○ 로컬(memory/localhost) 기본값 유지, AWS/ECS는 환경 변수 주입
