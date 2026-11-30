@@ -26,7 +26,7 @@ public class ReservationService {
     public ReservationAcceptResponse accept(String userId, ReservationCreateRequest req) {
         // 매진이면 PENDING 저장도 큐 발행도 하지 않고 바로 거절
         if (soldOutChecker.isSoldOut(req.ticketItemId())) {
-            throw new BusinessException(ErrorCode.SOLD_OUT, "매진된 상품입니다.");
+            throw new BusinessException(ErrorCode.CONFLICT, "매진된 상품입니다.");
         }
 
         String id = UUID.randomUUID().toString();

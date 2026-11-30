@@ -21,12 +21,12 @@ class ReservationServiceSoldOutTest {
     ReservationCreateRequest req = new ReservationCreateRequest("ITEM-1", List.of(), 1);
 
     @Test
-    void 매진이면_409_SOLD_OUT이고_큐에_발행하지_않는다() {
+    void 매진이면_409_CONFLICT이고_큐에_발행하지_않는다() {
         ReservationService service = new ReservationService(repository, queue, itemId -> true);
 
         BusinessException e = assertThrows(BusinessException.class, () -> service.accept("U1", req));
 
-        assertEquals(ErrorCode.SOLD_OUT, e.errorCode());
+        assertEquals(ErrorCode.CONFLICT, e.errorCode());
         assertEquals(0, queue.size());
     }
 
