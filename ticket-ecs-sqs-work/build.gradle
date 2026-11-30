@@ -37,7 +37,6 @@ sourceSets {
     main {
         java {
             exclude '**/SqsPublisher.java'
-            exclude '**/dlq/**'
         }
     }
 }
