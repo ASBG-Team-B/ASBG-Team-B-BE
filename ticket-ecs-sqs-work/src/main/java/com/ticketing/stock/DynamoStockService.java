@@ -45,9 +45,10 @@ import software.amazon.awssdk.services.dynamodb.model.Update;
  * <ol>
  *   <li>빠른 경로: 무작위 샤드부터 한 샤드에서 전량 차감을 시도하고, 부족하면 다음 샤드로 넘어갑니다.
  *       쓰기가 샤드 하나에만 가므로 충돌이 적습니다.</li>
- *   <li>나눠 차감: 어느 샤드도 혼자서는 부족하지만 합계는 충분하면(예: 2장 요청, 샤드마다 1장),
- *       샤드별 잔여를 읽어 여러 샤드에서 나눠 빼는 트랜잭션을 보냅니다.</li>
- *   <li>합계도 부족할 때만 FAILED(fail_reason=SOLD_OUT) 입니다. 그래서 재고가 남아 있는데 실패하는 일은 없습니다.</li>
+ *   <li>스냅샷 재확인: 모든 샤드 시도가 실패하면 <b>수량과 관계없이</b> 모든 샤드를 TransactGetItems 스냅샷으로 읽어
+ *       계획을 다시 세웁니다. 한 샤드로 부족하지만 합계는 충분한 경우(예: 2장 요청, 샤드마다 1장)는 여러 샤드에서 나눠 빼고,
+ *       시도하는 사이 다른 샤드로 재고가 복구된 경우(예: [0,1] 에서 A 실패 → A 복구 → B 구매로 B 실패)도 놓치지 않습니다.</li>
+ *   <li>스냅샷 합계도 부족할 때만 FAILED(fail_reason=SOLD_OUT) 입니다. 그래서 재고가 남아 있는데 실패하는 일은 없습니다.</li>
  * </ol>
  * 매진 처리는 재고를 건드리지 않으므로 별도의 조건부 쓰기(status = PENDING)로 해도 정합성이 유지됩니다.
  */
@@ -81,7 +82,6 @@ public class DynamoStockService implements StockService {
         }
         int shardCount = inventory.shardCount(ticketItemId);
         int start = ThreadLocalRandom.current().nextInt(shardCount);
-        boolean anyContended = false;
 
         // 1) 빠른 경로: 한 샤드에서 전량 차감
         for (int offset = 0; offset < shardCount; offset++) {
@@ -99,26 +99,22 @@ public class DynamoStockService implements StockService {
                 case RESERVATION_NOT_PENDING -> {
                     return notPendingResult(reservationId);
                 }
-                case INSUFFICIENT -> {
-                    // 이 샤드는 재고 부족 → 다음 샤드
+                case INSUFFICIENT, CONTENDED -> {
+                    // 이 샤드는 재고 부족이거나 충돌이 계속됨 → 다음 샤드
                 }
-                case CONTENDED -> anyContended = true; // 충돌만 계속됨 → 일단 다음 샤드
             }
         }
 
-        // 2) 나눠 차감: 한 샤드로는 부족하지만 합계는 충분할 수 있음
-        if (shardCount > 1 && quantity > 1) {
-            DeductResult split = deductAcrossShards(reservationId, ticketItemId, quantity, expiresAt);
-            if (split != null) {
-                return split;
-            }
-        } else if (anyContended) {
-            // 재고가 남았을 수도 있는 샤드가 있으므로 매진으로 확정하지 않음 → 메시지 재전달로 다시 시도
-            throw new RetryableStockException(
-                    "샤드 쓰기 충돌이 계속되어 나중에 다시 시도합니다. reservationId=" + reservationId, null);
+        // 2) 모든 샤드 시도가 실패해도 바로 매진으로 정하지 않음.
+        //    샤드를 하나씩 시도하는 사이에 다른 샤드로 재고가 복구됐을 수 있고(예: [0,1] 에서 A 실패 → A 복구 +1 → B 구매로 B 실패),
+        //    한 샤드로는 부족해도 합계는 충분할 수 있으므로, 수량과 관계없이 스냅샷으로 다시 읽고 계획해 차감한다.
+        //    계속 충돌하면 RetryableStockException 으로 메시지를 재전달시킨다.
+        DeductResult retried = deductAcrossShards(reservationId, ticketItemId, quantity, expiresAt);
+        if (retried != null) {
+            return retried;
         }
 
-        // 3) 합계도 부족 → 매진
+        // 3) 스냅샷 합계도 부족할 때만 매진
         return handleSoldOut(reservationId, ticketItemId);
     }
 

@@ -46,8 +46,10 @@ ECS에서는 `TICKETING_STORAGE=dynamodb`, `REDIS_HOST=<ElastiCache 주소>`만 
 
 **샤드 선택 순서**
 1. 한 샤드에서 전량 차감 (무작위 샤드부터, 부족하면 다음 샤드)
-2. 어느 샤드도 혼자서는 부족하지만 합계가 충분하면 → 샤드별 잔여를 읽어 **여러 샤드에서 나눠 차감** (한 트랜잭션)
-3. 합계도 부족할 때만 `FAILED(SOLD_OUT)` → 재고가 남았는데 매진 처리되는 일이 없음
+2. 모든 샤드 시도가 실패하면 **수량과 관계없이** 모든 샤드를 `TransactGetItems` 스냅샷으로 다시 읽어 계획
+   - 한 샤드로는 부족하지만 합계가 충분하면 → **여러 샤드에서 나눠 차감** (한 트랜잭션)
+   - 시도하는 사이 다른 샤드로 재고가 복구된 경우도 여기서 다시 잡아냄
+3. 스냅샷 합계도 부족할 때만 `FAILED(SOLD_OUT)` → 재고가 남았는데 매진 처리되는 일이 없음
 
 **캐시**
 - 잔여 재고 키와 매진 플래그 모두 TTL 30초. 늦게 도착한 갱신으로 값이 잠깐 틀려도 TTL 안에 DynamoDB 값으로 돌아옴
@@ -87,5 +89,6 @@ stockRestoreService.restore(reservationId, RestoreReason.EXPIRED); // PAYMENT_FA
 | --- | --- |
 | `DynamoStockServiceTest` (16) | 재고 100장에 1,000건 동시 요청 → 정확히 100건 CONFIRMED, 2장씩 동시 요청에도 재고가 남지 않음(여러 샤드 나눠 차감), 중복 메시지 멱등, 매진 FAILED(SOLD_OUT), 캐시 음수 방지·매진 플래그 TTL |
 | `StockRestoreServiceTest` (13) | 복구(여러 샤드 포함), 중복·동시 복구 1회만, 결제·만료를 같은 순간에 출발시켜(CountDownLatch) 기한 전엔 결제만·기한 후엔 만료만 성공, 기한 경계에서도 둘 다 성공하지 않음 |
+| `SoldOutDecisionRaceTest` (3) | DynamoDB 호출을 가로채 "모든 샤드 시도 실패 직후 복구"를 재현 → 매진이 아니라 CONFIRMED, 다시 확인해도 없을 때만 매진 |
 | `DynamoReservationRepositoryTest` (7) | `ReservationRepository` 계약 (InMemory 와 같은 동작) |
 | `ReservationFlowDynamoTest` (1) | 접수 API → 큐 → 워커 → DynamoDB 전체 흐름 |
