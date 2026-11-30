@@ -20,6 +20,7 @@ repositories {
 dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter-validation'
 	implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+        implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:2.8.6'
 	// 재고·예매 저장소(DynamoDB)와 잔여 재고 캐시(ElastiCache Redis)
 	implementation platform('software.amazon.awssdk:bom:2.29.6')
 	implementation 'software.amazon.awssdk:dynamodb'
