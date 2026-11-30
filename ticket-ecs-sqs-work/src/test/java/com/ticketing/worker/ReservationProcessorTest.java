@@ -7,7 +7,7 @@ import static org.mockito.Mockito.*;
 import com.ticketing.messaging.EventType;
 import com.ticketing.messaging.ReservationMessage;
 import com.ticketing.stock.DeductResult;
-import com.ticketing.stock.RetryableDeductionException;
+import com.ticketing.stock.RetryableStockException;
 import com.ticketing.stock.StockService;
 import java.time.Duration;
 import java.time.Instant;
@@ -46,9 +46,9 @@ class ReservationProcessorTest {
     @Test
     void 재시도_가능_예외는_전파되어_메시지가_삭제되지_않는다() {
         when(stockService.deduct(any(), any(), anyInt(), any()))
-                .thenThrow(new RetryableDeductionException("충돌", null));
+                .thenThrow(new RetryableStockException("충돌", null));
 
-        assertThrows(RetryableDeductionException.class, () -> processor.process(message("R3")));
+        assertThrows(RetryableStockException.class, () -> processor.process(message("R3")));
     }
 
     @Test

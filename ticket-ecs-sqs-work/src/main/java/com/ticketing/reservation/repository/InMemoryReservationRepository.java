@@ -5,9 +5,12 @@ import com.ticketing.reservation.domain.ReservationStatus;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Repository;
 
+/** ticketing.storage=memory(기본)일 때 사용. dynamodb 이면 DynamoReservationRepository 가 대신 쓰입니다. */
 @Repository
+@ConditionalOnProperty(name = "ticketing.storage", havingValue = "memory", matchIfMissing = true)
 public class InMemoryReservationRepository implements ReservationRepository {
 
     private final ConcurrentHashMap<String, Reservation> store = new ConcurrentHashMap<>();
