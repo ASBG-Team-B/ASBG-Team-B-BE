@@ -1,0 +1,68 @@
+package com.ticketing.worker;
+
+import com.ticketing.messaging.InMemoryQueuePublisher;
+import com.ticketing.messaging.QueueEnvelope;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+
+@Component
+public class ReservationSqsWorker {
+
+    private static final Logger log = LoggerFactory.getLogger(ReservationSqsWorker.class);
+
+    private final InMemoryQueuePublisher queue;
+    private final ReservationProcessor processor;
+    private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "reservation-sqs-worker");
+        t.setDaemon(true);
+        return t;
+    });
+    private volatile boolean running = true;
+
+    public ReservationSqsWorker(InMemoryQueuePublisher queue, ReservationProcessor processor) {
+        this.queue = queue;
+        this.processor = processor;
+    }
+
+    @PostConstruct
+    public void start() {
+        executor.submit(this::pollLoop);
+    }
+
+    private void pollLoop() {
+        while (running) {
+            try {
+                handle(queue.receive());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+    }
+
+    /** 메시지 1건 처리: 성공이면 삭제, 예외면 삭제하지 않고 재전달/DLQ 판단 */
+    void handle(QueueEnvelope env) {
+        try {
+            if (processor.process(env.message())) {
+                queue.delete(env);
+            } else {
+                queue.release(env);
+            }
+        } catch (Exception e) {
+            log.warn("처리 실패(삭제 안 함): reservationId={}, receiveCount={}, cause={}",
+                    env.message().reservationId(), env.receiveCount(), e.toString());
+            queue.release(env);
+        }
+    }
+
+    @PreDestroy
+    public void stop() {
+        running = false;
+        executor.shutdownNow();
+    }
+}
