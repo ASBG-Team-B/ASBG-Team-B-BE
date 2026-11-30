@@ -94,19 +94,19 @@ ticket-ecs-sqs-work/
 ## 4. 개발 및 네이밍 규칙
 _팀 병합 충돌 방지와 역할 분리를 위해 아래 규칙을 따릅니다._
 
-🏷️ 클래스 및 DTO 네이밍
+### 🏷️ 클래스 및 DTO 네이밍
 
 ○ 작성자명 배제, 도메인 + 역할 접미사 사용
 
 ○ API DTO(*Request/*Response)와 큐 메시지(*Message/QueueEnvelope) 분리
 
-📂 패키지 및 브랜치 분리
+### 📂 패키지 및 브랜치 분리
 
 ○ com.ticketing 도메인별 분리 및 feat/ecs-sqs-worker 브랜치 작업
 
 ○ work/ 초안 분리, 병합 시 패키지·설정 일괄 정리
 
-🚨 예외 처리 및 응답 규칙
+### 🚨 예외 처리 및 응답 규칙
 
 ○ 비즈니스 예외(BusinessException, ErrorCode) 명시
 
@@ -116,7 +116,7 @@ _팀 병합 충돌 방지와 역할 분리를 위해 아래 규칙을 따릅니�
 
 ○ 조건부 쓰기(TransactWriteItems, markPaid, stock_deductions)·상태 검증으로 중복 방지
 
-⚙️ 메시지 처리 및 워커 규칙
+### ⚙️ 메시지 처리 및 워커 규칙
 
 ○ 성공 시만 deleteMessage 삭제
 
@@ -124,7 +124,7 @@ _팀 병합 충돌 방지와 역할 분리를 위해 아래 규칙을 따릅니�
 
 ○ DlqController / DlqService로 조회·재시도·삭제
 
-🔧 환경 변수 및 설정 분리
+### 🔧 환경 변수 및 설정 분리
 
 ○ 인프라 설정·TICKETING_STORAGE 하드코딩 금지, application.properties·환경 변수 주입
 
