@@ -62,6 +62,23 @@ src/main/java/com/ticketing/
  │    └── restore/ (RestoreReason.java, RestoreResult.java, StockRestoreService.java)
  └── worker/ (DlqIngestWorker, PaymentProperties, ReservationProcessor, ReservationProcessorTest, ReservationSqsWorker)
  ```
+ 주요 파일 및 패키지 역할
+TicketEcsSqsWorkApplication.java — 앱 실행 진입점
+
+common/ — 예외 처리, 요청 ID 필터, 공통 응답, 관리자 권한 체크
+
+reservation/ — 예매 접수·조회·결제·취소·만료·복구·관리자 API 및 비즈니스 로직
+
+stock/ — DynamoDB 재고 차감·복구, Redis 잔여 재고 캐시, 매진 처리
+
+messaging/ — SQS 및 메모리 큐 메시지 발행
+
+worker/ — SQS 메시지 소비 및 예매/DLQ 처리 워커
+
+dlq/ — 실패 메시지 조회·재시도·삭제
+
+infra/dynamo/ — DynamoDB 클라이언트 및 테이블 설정
+
  ---
  
 ## 3. 설정, 인프라 및 테스트 (src/main/resources/, src/test/, infra/, work/)
