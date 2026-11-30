@@ -10,6 +10,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
@@ -137,19 +138,25 @@ class StockRestoreServiceTest extends DynamoTestBase {
     @Test
     void 결제와_만료가_동시에_와도_둘_중_하나만_성공한다() throws Exception {
         String ticket = newTicketId();
-        inventory.initialize(ticket, 50, 1);
+        int rounds = 40;
+        inventory.initialize(ticket, rounds, 1);
         int stillHeld = 0; // PAID 또는 아직 CONFIRMED → 재고가 빠진 채로 있어야 하는 건수
-        for (int i = 0; i < 20; i++) {
+        int paidCount = 0;
+        int expiredCount = 0;
+        for (int i = 0; i < rounds; i++) {
             String rid = confirmed(ticket, 1);
-            // 결제 기한 경계: 만료 쪽은 "지났다", 결제 쪽은 "아직"이 될 수 있는 시점
-            setExpiresAt(rid, Instant.now().plusMillis(30));
+            // 결제 기한을 40ms 뒤로 두고, 결제·만료를 각각 0~80ms 사이 무작위 시점에 실행
+            // → 기한 전에 도착한 결제는 성공할 수 있고, 기한 뒤에 도착한 만료도 성공할 수 있어 실제로 경쟁함
+            setExpiresAt(rid, Instant.now().plusMillis(40));
+            long payDelay = ThreadLocalRandom.current().nextLong(0, 81);
+            long expireDelay = ThreadLocalRandom.current().nextLong(0, 81);
             ExecutorService pool = Executors.newFixedThreadPool(2);
             Future<Boolean> paid = pool.submit(() -> {
-                Thread.sleep(30);
+                Thread.sleep(payDelay);
                 return reservations.markPaid(rid);
             });
             Future<RestoreResult> expired = pool.submit(() -> {
-                Thread.sleep(30);
+                Thread.sleep(expireDelay);
                 return restore.restore(rid, RestoreReason.EXPIRED);
             });
             boolean paidOk = paid.get(10, TimeUnit.SECONDS);
@@ -158,17 +165,27 @@ class StockRestoreServiceTest extends DynamoTestBase {
 
             ReservationStatus finalStatus = statusOf(rid);
             if (paidOk) {
-                assertThat(expiredResult).isNotEqualTo(RestoreResult.RESTORED);
+                paidCount++;
+                assertThat(expiredResult).isNotEqualTo(RestoreResult.RESTORED); // 둘 다 성공하면 안 됨
                 assertThat(finalStatus).isEqualTo(ReservationStatus.PAID);
             } else {
                 assertThat(finalStatus).isIn(ReservationStatus.EXPIRED, ReservationStatus.CONFIRMED);
+            }
+            if (expiredResult == RestoreResult.RESTORED) {
+                expiredCount++;
+                assertThat(finalStatus).isEqualTo(ReservationStatus.EXPIRED);
             }
             if (finalStatus != ReservationStatus.EXPIRED) {
                 stillHeld++;
             }
         }
+        System.out.printf("%n[결제·만료 경합] %d회 중 결제 성공 %d, 만료 성공 %d%n%n", rounds, paidCount, expiredCount);
+
+        // 두 경로가 모두 실제로 실행됐는지 (한쪽만 계속 이기면 경합을 검증하지 못한 것)
+        assertThat(paidCount).isPositive();
+        assertThat(expiredCount).isPositive();
         // PAID 인데 재고가 돌아갔거나, 두 번 복구된 건이 있으면 이 값이 어긋남
-        assertThat(inventory.sumRemainingFromDb(ticket)).isEqualTo(50 - stillHeld);
+        assertThat(inventory.sumRemainingFromDb(ticket)).isEqualTo(rounds - stillHeld);
     }
 
     @Test
@@ -186,14 +203,30 @@ class StockRestoreServiceTest extends DynamoTestBase {
         String ticket = newTicketId();
         inventory.initialize(ticket, 8, 4); // 샤드마다 2장
         String rid = confirmed(ticket, 1);
-        String shardPk = dynamo.getItem(b -> b.tableName(props.tables().stockDeductions())
-                .key(Map.of(Attr.RESERVATION_ID, AttributeValue.fromS(rid)))
-                .consistentRead(true)).item().get(Attr.SHARD_PK).s();
+        Map<String, AttributeValue> allocations = allocationsOf(rid);
+        assertThat(allocations).hasSize(1);
+        String shardPk = allocations.keySet().iterator().next();
         assertThat(shardRemaining(shardPk)).isEqualTo(1);
 
         restore.restore(rid, RestoreReason.PAYMENT_FAILED);
 
         assertThat(shardRemaining(shardPk)).isEqualTo(2);
+    }
+
+    @Test
+    void 여러_샤드에서_나눠_뺀_예매는_각_샤드로_나눠_되돌린다() {
+        String ticket = newTicketId();
+        inventory.initialize(ticket, 4, 4); // 샤드마다 1장
+        String rid = confirmed(ticket, 3);  // 한 샤드로는 부족 → 3개 샤드에서 1장씩
+        assertThat(allocationsOf(rid)).hasSize(3);
+        assertThat(inventory.sumRemainingFromDb(ticket)).isEqualTo(1);
+
+        assertThat(restore.restore(rid, RestoreReason.PAYMENT_FAILED)).isEqualTo(RestoreResult.RESTORED);
+
+        for (int i = 0; i < 4; i++) {
+            assertThat(shardRemaining(Attr.shardPk(ticket, i))).isEqualTo(1); // 모든 샤드가 원래대로
+        }
+        assertThat(restoreLog(rid).get(Attr.RESTORED_QUANTITY).n()).isEqualTo("3");
     }
 
     // ---- helpers ----
@@ -210,6 +243,12 @@ class StockRestoreServiceTest extends DynamoTestBase {
                 .updateExpression("SET #e = :e")
                 .expressionAttributeNames(Map.of("#e", Attr.EXPIRES_AT))
                 .expressionAttributeValues(Map.of(":e", AttributeValue.fromS(Times.format(at)))));
+    }
+
+    private Map<String, AttributeValue> allocationsOf(String rid) {
+        return dynamo.getItem(b -> b.tableName(props.tables().stockDeductions())
+                .key(Map.of(Attr.RESERVATION_ID, AttributeValue.fromS(rid)))
+                .consistentRead(true)).item().get(Attr.ALLOCATIONS).m();
     }
 
     private String deductionStatus(String rid) {

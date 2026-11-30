@@ -19,7 +19,7 @@ import com.ticketing.infra.dynamo.TicketingProperties;
  *
  * <pre>
  * stock:{ticket_item_id}:remaining  정수  TTL 30초   전체 잔여 재고(모든 샤드 합계)
- * stock:{ticket_item_id}:soldout    "1"   TTL 없음   매진 플래그 (API가 SQS에 넣기 전 빠른 거절)
+ * stock:{ticket_item_id}:soldout    "1"   TTL 30초   매진 플래그 (API가 SQS에 넣기 전 빠른 거절)
  * </pre>
  *
  * 원칙: 캐시는 "보여주기"와 "빠른 거절"에만 씁니다. 판매 가능 여부는 항상 DynamoDB 조건부 쓰기가 판단합니다.
@@ -34,20 +34,32 @@ public class StockCache {
     /**
      * 키가 있을 때만 DECRBY/INCRBY. 키가 없을 때 DECRBY를 하면 0에서 시작해 -1 같은 잘못된 값이 생기므로 막습니다.
      * 키가 없으면 nil을 돌려주고, 다음 조회 때 DynamoDB에서 다시 채웁니다.
+     *
+     * 결과가 음수면 키를 지웁니다. 다른 요청이 "이미 이번 차감이 반영된 합계"로 키를 다시 채운 뒤에
+     * 이번 DECRBY 가 늦게 도착하면 두 번 빠져 음수가 될 수 있기 때문입니다. 지우면 다음 조회 때 DynamoDB 값으로 다시 채워집니다.
      */
     private static final RedisScript<Long> INCR_IF_EXISTS = new DefaultRedisScript<>("""
             if redis.call('EXISTS', KEYS[1]) == 1 then
-              return redis.call('INCRBY', KEYS[1], ARGV[1])
+              local v = redis.call('INCRBY', KEYS[1], ARGV[1])
+              if v < 0 then
+                redis.call('DEL', KEYS[1])
+                return nil
+              end
+              return v
             end
             return nil
             """, Long.class);
 
     private final StringRedisTemplate redis;
     private final Duration remainingTtl;
+    private final Duration soldOutTtl;
 
     public StockCache(StringRedisTemplate redis, TicketingProperties props) {
         this.redis = redis;
         this.remainingTtl = Duration.ofSeconds(props.stock().cacheTtlSeconds());
+        // 매진 플래그도 같은 TTL. 복구 직후 늦게 도착한 markSoldOut 등으로 잘못 켜져도 TTL 안에 저절로 풀림.
+        // 판매 여부는 항상 DynamoDB 조건부 쓰기가 판단하므로 플래그가 일찍 풀려도 초과 판매는 생기지 않음.
+        this.soldOutTtl = remainingTtl;
     }
 
     public static String remainingKey(String ticketItemId) {
@@ -107,7 +119,7 @@ public class StockCache {
 
     public void markSoldOut(String ticketItemId) {
         try {
-            redis.opsForValue().set(soldOutKey(ticketItemId), "1");
+            redis.opsForValue().set(soldOutKey(ticketItemId), "1", soldOutTtl);
         } catch (RuntimeException e) {
             log.warn("Redis 매진 플래그 저장 실패 ticketItemId={}", ticketItemId, e);
         }

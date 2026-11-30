@@ -26,7 +26,7 @@ ECS에서는 `TICKETING_STORAGE=dynamodb`, `REDIS_HOST=<ElastiCache 주소>`만 
 | ① `reservations` | `reservation_id` (+GSI `user_id`, `updated_at`) | 예매 원장 |
 | ② `stock_restore_logs` | `reservation_id` | 재고 복구 이력 (예매당 1건) |
 | ④ `ticket_stock` | `pk` = `{ticketItemId}#{shardNo}` / `#META` | 샤딩된 재고 |
-| ⑤ `stock_deductions` | `reservation_id` | 차감 기록 (멱등성, 복구할 샤드 추적) |
+| ⑤ `stock_deductions` | `reservation_id` | 차감 기록 (멱등성). `allocations`에 샤드별 차감 수량(예: `{"T100#1": 1, "T100#3": 1}`)을 남겨 복구 때 그대로 되돌림 |
 
 - 속성 이름은 snake_case (`ticket_item_id`, `expires_at`, `fail_reason` …)
 - 시각은 `2026-12-01T05:00:00.000Z`처럼 **밀리초 3자리 고정** (`Times`) → 문자열 비교 = 시간 비교
@@ -43,6 +43,16 @@ ECS에서는 `TICKETING_STORAGE=dynamodb`, `REDIS_HOST=<ElastiCache 주소>`만 
 | `RetryableStockException` | 그대로 | 삭제 안 함 → 재전달 → DLQ |
 
 차감 + CONFIRMED 는 `TransactWriteItems` 한 번으로 처리합니다. 매진 처리(FAILED)는 재고를 건드리지 않으므로 별도의 조건부 쓰기(`status = PENDING`일 때만)로 처리합니다.
+
+**샤드 선택 순서**
+1. 한 샤드에서 전량 차감 (무작위 샤드부터, 부족하면 다음 샤드)
+2. 어느 샤드도 혼자서는 부족하지만 합계가 충분하면 → 샤드별 잔여를 읽어 **여러 샤드에서 나눠 차감** (한 트랜잭션)
+3. 합계도 부족할 때만 `FAILED(SOLD_OUT)` → 재고가 남았는데 매진 처리되는 일이 없음
+
+**캐시**
+- 잔여 재고 키와 매진 플래그 모두 TTL 30초. 늦게 도착한 갱신으로 값이 잠깐 틀려도 TTL 안에 DynamoDB 값으로 돌아옴
+- 캐시 차감 결과가 음수면 키를 지워 다음 조회 때 다시 채움
+- 판매 가능 여부는 항상 DynamoDB 조건부 쓰기가 판단하므로 캐시가 틀려도 초과 판매는 생기지 않음
 
 ## 4. 다른 곳에서 쓸 수 있는 것
 
@@ -75,7 +85,7 @@ stockRestoreService.restore(reservationId, RestoreReason.EXPIRED); // PAYMENT_FA
 
 | 테스트 | 내용 |
 | --- | --- |
-| `DynamoStockServiceTest` (9) | 재고 100장에 1,000건 동시 요청 → 정확히 100건 CONFIRMED, 중복 메시지 멱등, 매진 FAILED(SOLD_OUT), 캐시 |
-| `StockRestoreServiceTest` (10) | 복구, 중복·동시 복구 1회만, 결제·만료 동시 발생 시 하나만 성공 |
+| `DynamoStockServiceTest` (16) | 재고 100장에 1,000건 동시 요청 → 정확히 100건 CONFIRMED, 2장씩 동시 요청에도 재고가 남지 않음(여러 샤드 나눠 차감), 중복 메시지 멱등, 매진 FAILED(SOLD_OUT), 캐시 음수 방지·매진 플래그 TTL |
+| `StockRestoreServiceTest` (11) | 복구(여러 샤드 포함), 중복·동시 복구 1회만, 결제·만료를 무작위 타이밍으로 40회 경합 → 매번 하나만 성공 |
 | `DynamoReservationRepositoryTest` (7) | `ReservationRepository` 계약 (InMemory 와 같은 동작) |
 | `ReservationFlowDynamoTest` (1) | 접수 API → 큐 → 워커 → DynamoDB 전체 흐름 |

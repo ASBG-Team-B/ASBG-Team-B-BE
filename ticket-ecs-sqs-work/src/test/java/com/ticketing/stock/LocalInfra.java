@@ -26,25 +26,41 @@ final class LocalInfra {
         if (started) {
             return;
         }
+        DynamoDBProxyServer dynamo = null;
+        RedisServer redis = null;
         try {
-            DynamoDBProxyServer dynamo = ServerRunner.createServerFromCommandLineArgs(
+            dynamo = ServerRunner.createServerFromCommandLineArgs(
                     new String[] {"-inMemory", "-port", Integer.toString(DYNAMO_PORT)});
             dynamo.start();
 
-            RedisServer redis = new RedisServer(REDIS_PORT);
+            redis = new RedisServer(REDIS_PORT);
             redis.start();
-
-            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-                try {
-                    redis.stop();
-                    dynamo.stop();
-                } catch (Exception ignored) {
-                    // 테스트 종료 시점이라 무시
-                }
-            }));
-            started = true;
         } catch (Exception e) {
+            // 하나라도 실패하면 이미 켠 것까지 끄고 실패를 알림 (포트가 남아 다음 시도가 꼬이지 않게)
+            stopQuietly(redis, dynamo);
             throw new IllegalStateException("로컬 DynamoDB/Redis 시작 실패", e);
+        }
+
+        RedisServer startedRedis = redis;
+        DynamoDBProxyServer startedDynamo = dynamo;
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> stopQuietly(startedRedis, startedDynamo)));
+        started = true;
+    }
+
+    private static void stopQuietly(RedisServer redis, DynamoDBProxyServer dynamo) {
+        if (redis != null) {
+            try {
+                redis.stop();
+            } catch (Exception ignored) {
+                // 정리 단계라 무시
+            }
+        }
+        if (dynamo != null) {
+            try {
+                dynamo.stop();
+            } catch (Exception ignored) {
+                // 정리 단계라 무시
+            }
         }
     }
 

@@ -125,8 +125,16 @@ public class StockInventoryService {
 
     /** DynamoDB 기준 실제 잔여 재고 합계 (캐시를 거치지 않음) */
     public long sumRemainingFromDb(String ticketItemId) {
+        return readShardRemaining(ticketItemId).values().stream().mapToLong(Long::longValue).sum();
+    }
+
+    /**
+     * 샤드별 잔여 재고 (강한 일관 읽기). 키는 샤드 pk(예: T100#3).
+     * 여러 샤드에서 나눠 차감할 계획을 세울 때와 합계를 구할 때 씁니다.
+     */
+    public Map<String, Long> readShardRemaining(String ticketItemId) {
         int shards = shardCount(ticketItemId);
-        long sum = 0;
+        Map<String, Long> result = new HashMap<>();
         // BatchGetItem 은 한 번에 최대 100개
         for (int from = 0; from < shards; from += 100) {
             List<Map<String, AttributeValue>> keys = new ArrayList<>();
@@ -137,7 +145,8 @@ public class StockInventoryService {
             request.put(table, KeysAndAttributes.builder()
                     .keys(keys)
                     .consistentRead(true)
-                    .projectionExpression(Attr.REMAINING)
+                    .projectionExpression("#pk, #r")
+                    .expressionAttributeNames(Map.of("#pk", Attr.PK, "#r", Attr.REMAINING))
                     .build());
 
             // 처리 못 한 키(UnprocessedKeys)가 있으면 다시 요청
@@ -145,12 +154,12 @@ public class StockInventoryService {
                 Map<String, KeysAndAttributes> current = request;
                 BatchGetItemResponse res = dynamo.batchGetItem(b -> b.requestItems(current));
                 for (Map<String, AttributeValue> item : res.responses().getOrDefault(table, List.of())) {
-                    sum += Long.parseLong(item.get(Attr.REMAINING).n());
+                    result.put(item.get(Attr.PK).s(), Long.parseLong(item.get(Attr.REMAINING).n()));
                 }
                 request = res.hasUnprocessedKeys() ? res.unprocessedKeys() : Map.of();
             }
         }
-        return sum;
+        return result;
     }
 
     private static AttributeValue s(String v) {
