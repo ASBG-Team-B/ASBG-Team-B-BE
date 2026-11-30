@@ -1,8 +1,7 @@
 # ASBG_Final_Project_Team02
-교내 동아리 티켓팅 시뮬레이터 + 트래픽 분석 AWS 기반 프로젝트
-
 # ECS API · Worker 분리, SQS 예매 큐 및 DynamoDB·Redis 재고 처리 모듈
 
+교내 동아리 티켓팅 시뮬레이터 + 트래픽 분석 AWS 기반 프로젝트
 > **담당 파트:** ECS API / Worker 분리 및 SQS 예매 요청 큐 (`이수아`), DynamoDB 재고 차감·복구 및 Redis 잔여 재고 캐시 (`맹영아`)  
 > **작업 브랜치:** `각 이름에 맞게 생성`
 
