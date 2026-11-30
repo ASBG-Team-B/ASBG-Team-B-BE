@@ -16,11 +16,14 @@ import com.ticketing.infra.dynamo.Times;
 
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
-import software.amazon.awssdk.services.dynamodb.model.BatchGetItemResponse;
+import software.amazon.awssdk.services.dynamodb.model.Get;
 import software.amazon.awssdk.services.dynamodb.model.GetItemResponse;
-import software.amazon.awssdk.services.dynamodb.model.KeysAndAttributes;
+import software.amazon.awssdk.services.dynamodb.model.ItemResponse;
 import software.amazon.awssdk.services.dynamodb.model.Put;
+import software.amazon.awssdk.services.dynamodb.model.TransactGetItem;
+import software.amazon.awssdk.services.dynamodb.model.TransactGetItemsResponse;
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem;
+import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException;
 
 /**
  * ④ ticket_stock (샤딩된 재고) 관리와 잔여 재고 조회.
@@ -129,37 +132,58 @@ public class StockInventoryService {
     }
 
     /**
-     * 샤드별 잔여 재고 (강한 일관 읽기). 키는 샤드 pk(예: T100#3).
-     * 여러 샤드에서 나눠 차감할 계획을 세울 때와 합계를 구할 때 씁니다.
+     * 샤드별 잔여 재고. 키는 샤드 pk(예: T100#3).
+     * 여러 샤드에서 나눠 차감할 계획을 세울 때와 합계(매진 판단, 캐시 채우기)를 구할 때 씁니다.
+     *
+     * <p>TransactGetItems 로 모든 샤드를 <b>한순간의 모습(스냅샷)</b>으로 읽습니다.
+     * BatchGetItem 은 아이템마다 따로 읽어서, 읽는 사이 복구·구매가 섞이면 실제로는 재고가 있는데
+     * 합계가 부족하게 보일 수 있습니다(예: [1,1] 을 읽는 도중 A 에 복구 +2, B 에서 구매 -1 → {A=1, B=0} 으로 보임).
+     * 샤드는 최대 {@value #MAX_SHARDS}개라 TransactGetItems 한도(100개) 안에서 한 번에 읽힙니다.</p>
+     *
+     * <p>진행 중인 쓰기 트랜잭션과 겹치면 TransactionCanceledException 이 나므로 짧게 쉬고 다시 읽습니다.</p>
      */
     public Map<String, Long> readShardRemaining(String ticketItemId) {
         int shards = shardCount(ticketItemId);
-        Map<String, Long> result = new HashMap<>();
-        // BatchGetItem 은 한 번에 최대 100개
-        for (int from = 0; from < shards; from += 100) {
-            List<Map<String, AttributeValue>> keys = new ArrayList<>();
-            for (int i = from; i < Math.min(from + 100, shards); i++) {
-                keys.add(Map.of(Attr.PK, s(Attr.shardPk(ticketItemId, i))));
-            }
-            Map<String, KeysAndAttributes> request = new HashMap<>();
-            request.put(table, KeysAndAttributes.builder()
-                    .keys(keys)
-                    .consistentRead(true)
+        List<TransactGetItem> gets = new ArrayList<>();
+        for (int i = 0; i < shards; i++) {
+            String pk = Attr.shardPk(ticketItemId, i);
+            gets.add(TransactGetItem.builder().get(Get.builder()
+                    .tableName(table)
+                    .key(Map.of(Attr.PK, s(pk)))
                     .projectionExpression("#pk, #r")
                     .expressionAttributeNames(Map.of("#pk", Attr.PK, "#r", Attr.REMAINING))
-                    .build());
+                    .build()).build());
+        }
 
-            // 처리 못 한 키(UnprocessedKeys)가 있으면 다시 요청
-            while (!request.isEmpty()) {
-                Map<String, KeysAndAttributes> current = request;
-                BatchGetItemResponse res = dynamo.batchGetItem(b -> b.requestItems(current));
-                for (Map<String, AttributeValue> item : res.responses().getOrDefault(table, List.of())) {
-                    result.put(item.get(Attr.PK).s(), Long.parseLong(item.get(Attr.REMAINING).n()));
+        for (int attempt = 0; ; attempt++) {
+            try {
+                TransactGetItemsResponse res = dynamo.transactGetItems(b -> b.transactItems(gets));
+                Map<String, Long> result = new HashMap<>();
+                for (ItemResponse item : res.responses()) {
+                    if (item.hasItem()) {
+                        result.put(item.item().get(Attr.PK).s(), Long.parseLong(item.item().get(Attr.REMAINING).n()));
+                    }
                 }
-                request = res.hasUnprocessedKeys() ? res.unprocessedKeys() : Map.of();
+                return result;
+            } catch (TransactionCanceledException conflict) {
+                if (attempt >= SNAPSHOT_READ_RETRIES) {
+                    throw new RetryableStockException(
+                            "재고 샤드를 일관되게 읽지 못해 나중에 다시 시도합니다. ticketItemId=" + ticketItemId, conflict);
+                }
+                sleepQuietly(5L * (attempt + 1));
             }
         }
-        return result;
+    }
+
+    private static final int SNAPSHOT_READ_RETRIES = 5;
+
+    private static void sleepQuietly(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("재고 조회 중 인터럽트", ie);
+        }
     }
 
     private static AttributeValue s(String v) {

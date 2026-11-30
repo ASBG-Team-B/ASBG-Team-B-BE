@@ -86,6 +86,6 @@ stockRestoreService.restore(reservationId, RestoreReason.EXPIRED); // PAYMENT_FA
 | 테스트 | 내용 |
 | --- | --- |
 | `DynamoStockServiceTest` (16) | 재고 100장에 1,000건 동시 요청 → 정확히 100건 CONFIRMED, 2장씩 동시 요청에도 재고가 남지 않음(여러 샤드 나눠 차감), 중복 메시지 멱등, 매진 FAILED(SOLD_OUT), 캐시 음수 방지·매진 플래그 TTL |
-| `StockRestoreServiceTest` (11) | 복구(여러 샤드 포함), 중복·동시 복구 1회만, 결제·만료를 무작위 타이밍으로 40회 경합 → 매번 하나만 성공 |
+| `StockRestoreServiceTest` (13) | 복구(여러 샤드 포함), 중복·동시 복구 1회만, 결제·만료를 같은 순간에 출발시켜(CountDownLatch) 기한 전엔 결제만·기한 후엔 만료만 성공, 기한 경계에서도 둘 다 성공하지 않음 |
 | `DynamoReservationRepositoryTest` (7) | `ReservationRepository` 계약 (InMemory 와 같은 동작) |
 | `ReservationFlowDynamoTest` (1) | 접수 API → 큐 → 워커 → DynamoDB 전체 흐름 |

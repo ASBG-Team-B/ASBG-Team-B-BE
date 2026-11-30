@@ -6,12 +6,7 @@ import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.Callable;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -140,34 +135,17 @@ class DynamoStockServiceTest extends DynamoTestBase {
             ids.add(pending(ticket, 1));
         }
 
-        Map<DeductResult, AtomicInteger> counts = new ConcurrentHashMap<>();
-        AtomicInteger redeliveries = new AtomicInteger();
-        ExecutorService pool = Executors.newFixedThreadPool(32); // 워커 32개가 동시에 처리하는 상황
-        List<Future<?>> futures = new ArrayList<>();
-        long startedAt = System.nanoTime();
+        List<Callable<DeductResult>> tasks = new ArrayList<>();
         for (String rid : ids) {
-            futures.add(pool.submit(() -> {
-                while (true) {
-                    try {
-                        DeductResult r = stockService.deduct(rid, ticket, 1, paymentDeadline());
-                        counts.computeIfAbsent(r, k -> new AtomicInteger()).incrementAndGet();
-                        return;
-                    } catch (RetryableStockException e) {
-                        redeliveries.incrementAndGet(); // 실제로는 SQS가 다시 보내 줌
-                    }
-                }
-            }));
+            tasks.add(() -> retryUntilDone(() -> stockService.deduct(rid, ticket, 1, paymentDeadline())));
         }
-        for (Future<?> f : futures) {
-            f.get(2, TimeUnit.MINUTES);
-        }
-        pool.shutdown();
+        long startedAt = System.nanoTime();
+        List<DeductResult> results = runConcurrently(tasks, 32); // 워커 32개가 동시에 처리하는 상황
         long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000;
 
-        Map<DeductResult, Integer> summary = new EnumMap<>(DeductResult.class);
-        counts.forEach((k, v) -> summary.put(k, v.get()));
-        System.out.printf("%n[동시성 테스트] 재고 %d장, 요청 %d건, 샤드 4개, 워커 32개 → 결과 %s, 재전달 %d회, %dms%n%n",
-                stock, requests, summary, redeliveries.get(), elapsedMs);
+        Map<DeductResult, Integer> summary = summarize(results);
+        System.out.printf("%n[동시성 테스트] 재고 %d장, 요청 %d건, 샤드 4개, 워커 32개 → 결과 %s, %dms%n%n",
+                stock, requests, summary, elapsedMs);
 
         assertThat(summary.get(DeductResult.CONFIRMED)).isEqualTo(stock);
         assertThat(summary.get(DeductResult.SOLD_OUT)).isEqualTo(requests - stock);
@@ -231,29 +209,14 @@ class DynamoStockServiceTest extends DynamoTestBase {
             ids.add(pending(ticket, 2));
         }
 
-        Map<DeductResult, AtomicInteger> counts = new ConcurrentHashMap<>();
-        ExecutorService pool = Executors.newFixedThreadPool(16);
-        List<Future<?>> futures = new ArrayList<>();
+        List<Callable<DeductResult>> tasks = new ArrayList<>();
         for (String rid : ids) {
-            futures.add(pool.submit(() -> {
-                while (true) {
-                    try {
-                        counts.computeIfAbsent(stockService.deduct(rid, ticket, 2, paymentDeadline()),
-                                k -> new AtomicInteger()).incrementAndGet();
-                        return;
-                    } catch (RetryableStockException e) {
-                        // 실제로는 SQS 재전달
-                    }
-                }
-            }));
+            tasks.add(() -> retryUntilDone(() -> stockService.deduct(rid, ticket, 2, paymentDeadline())));
         }
-        for (Future<?> f : futures) {
-            f.get(2, TimeUnit.MINUTES);
-        }
-        pool.shutdown();
+        Map<DeductResult, Integer> summary = summarize(runConcurrently(tasks, 16));
 
-        assertThat(counts.get(DeductResult.CONFIRMED).get()).isEqualTo(5); // 10장 / 2장
-        assertThat(counts.get(DeductResult.SOLD_OUT).get()).isEqualTo(25);
+        assertThat(summary.get(DeductResult.CONFIRMED)).isEqualTo(5); // 10장 / 2장
+        assertThat(summary.get(DeductResult.SOLD_OUT)).isEqualTo(25);
         assertThat(inventory.sumRemainingFromDb(ticket)).isZero(); // 팔 수 있는데 남은 표 없음
         for (int i = 0; i < 4; i++) {
             assertThat(shardRemaining(Attr.shardPk(ticket, i))).isZero();
@@ -292,5 +255,13 @@ class DynamoStockServiceTest extends DynamoTestBase {
 
         assertThat(cache.isSoldOut(ticket)).isTrue();
         assertThat(redis.getExpire(StockCache.soldOutKey(ticket))).isBetween(1L, 30L);
+    }
+
+    private static Map<DeductResult, Integer> summarize(List<DeductResult> results) {
+        Map<DeductResult, Integer> summary = new EnumMap<>(DeductResult.class);
+        for (DeductResult r : results) {
+            summary.merge(r, 1, Integer::sum);
+        }
+        return summary;
     }
 }

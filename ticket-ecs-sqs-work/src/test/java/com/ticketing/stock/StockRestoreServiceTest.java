@@ -7,11 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CountDownLatch;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -92,7 +88,11 @@ class StockRestoreServiceTest extends DynamoTestBase {
         inventory.initialize(ticket, 5, 1);
         String rid = confirmed(ticket, 1);
 
-        List<RestoreResult> results = runConcurrently(20, () -> restore.restore(rid, RestoreReason.PAYMENT_FAILED));
+        List<Callable<RestoreResult>> tasks = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            tasks.add(() -> retryUntilDone(() -> restore.restore(rid, RestoreReason.PAYMENT_FAILED)));
+        }
+        List<RestoreResult> results = runConcurrently(tasks, 20);
 
         assertThat(results).filteredOn(r -> r == RestoreResult.RESTORED).hasSize(1);
         assertThat(results).filteredOn(r -> r == RestoreResult.ALREADY_RESTORED).hasSize(19);
@@ -135,55 +135,65 @@ class StockRestoreServiceTest extends DynamoTestBase {
         assertThat(inventory.sumRemainingFromDb(ticket)).isEqualTo(4);
     }
 
+    // ---- 결제·만료 동시 발생: 무작위 대기 대신 CountDownLatch 로 "같은 순간에 출발"시켜 결과가 항상 같게 ----
+
     @Test
-    void 결제와_만료가_동시에_와도_둘_중_하나만_성공한다() throws Exception {
+    void 기한_전에_결제와_만료가_동시에_오면_결제만_성공한다() throws Exception {
         String ticket = newTicketId();
-        int rounds = 40;
+        inventory.initialize(ticket, 5, 1);
+        String rid = confirmed(ticket, 1); // 기한 = 지금 + 10분
+
+        Race race = payAndExpireTogether(rid);
+
+        assertThat(race.paid()).isTrue();
+        assertThat(race.expired()).isEqualTo(RestoreResult.NOT_RESTORABLE);
+        assertThat(statusOf(rid)).isEqualTo(ReservationStatus.PAID);
+        assertThat(inventory.sumRemainingFromDb(ticket)).isEqualTo(4); // 재고는 결제된 채로 빠져 있음
+    }
+
+    @Test
+    void 기한_후에_결제와_만료가_동시에_오면_만료만_성공한다() throws Exception {
+        String ticket = newTicketId();
+        inventory.initialize(ticket, 5, 1);
+        String rid = confirmed(ticket, 1);
+        setExpiresAt(rid, Instant.now().minusSeconds(1));
+
+        Race race = payAndExpireTogether(rid);
+
+        assertThat(race.paid()).isFalse(); // → 결제 API는 409
+        assertThat(race.expired()).isEqualTo(RestoreResult.RESTORED);
+        assertThat(statusOf(rid)).isEqualTo(ReservationStatus.EXPIRED);
+        assertThat(inventory.sumRemainingFromDb(ticket)).isEqualTo(5);
+    }
+
+    /**
+     * 기한 바로 근처에서 동시에 출발: 어느 쪽이 이기는지는 정하지 않고(타이밍에 따라 다름),
+     * "둘 다 성공하는 일은 없고 재고가 결과와 정확히 맞는다"만 확인합니다.
+     */
+    @Test
+    void 기한_경계에서_결제와_만료가_동시에_와도_둘_다_성공하지는_않는다() throws Exception {
+        String ticket = newTicketId();
+        int rounds = 20;
         inventory.initialize(ticket, rounds, 1);
         int stillHeld = 0; // PAID 또는 아직 CONFIRMED → 재고가 빠진 채로 있어야 하는 건수
-        int paidCount = 0;
-        int expiredCount = 0;
         for (int i = 0; i < rounds; i++) {
             String rid = confirmed(ticket, 1);
-            // 결제 기한을 40ms 뒤로 두고, 결제·만료를 각각 0~80ms 사이 무작위 시점에 실행
-            // → 기한 전에 도착한 결제는 성공할 수 있고, 기한 뒤에 도착한 만료도 성공할 수 있어 실제로 경쟁함
-            setExpiresAt(rid, Instant.now().plusMillis(40));
-            long payDelay = ThreadLocalRandom.current().nextLong(0, 81);
-            long expireDelay = ThreadLocalRandom.current().nextLong(0, 81);
-            ExecutorService pool = Executors.newFixedThreadPool(2);
-            Future<Boolean> paid = pool.submit(() -> {
-                Thread.sleep(payDelay);
-                return reservations.markPaid(rid);
-            });
-            Future<RestoreResult> expired = pool.submit(() -> {
-                Thread.sleep(expireDelay);
-                return restore.restore(rid, RestoreReason.EXPIRED);
-            });
-            boolean paidOk = paid.get(10, TimeUnit.SECONDS);
-            RestoreResult expiredResult = expired.get(10, TimeUnit.SECONDS);
-            pool.shutdown();
+            setExpiresAt(rid, Instant.now().plusMillis(5));
+
+            Race race = payAndExpireTogether(rid);
 
             ReservationStatus finalStatus = statusOf(rid);
-            if (paidOk) {
-                paidCount++;
-                assertThat(expiredResult).isNotEqualTo(RestoreResult.RESTORED); // 둘 다 성공하면 안 됨
+            assertThat(race.paid() && race.expired() == RestoreResult.RESTORED).isFalse();
+            if (race.paid()) {
                 assertThat(finalStatus).isEqualTo(ReservationStatus.PAID);
-            } else {
-                assertThat(finalStatus).isIn(ReservationStatus.EXPIRED, ReservationStatus.CONFIRMED);
             }
-            if (expiredResult == RestoreResult.RESTORED) {
-                expiredCount++;
+            if (race.expired() == RestoreResult.RESTORED) {
                 assertThat(finalStatus).isEqualTo(ReservationStatus.EXPIRED);
             }
             if (finalStatus != ReservationStatus.EXPIRED) {
                 stillHeld++;
             }
         }
-        System.out.printf("%n[결제·만료 경합] %d회 중 결제 성공 %d, 만료 성공 %d%n%n", rounds, paidCount, expiredCount);
-
-        // 두 경로가 모두 실제로 실행됐는지 (한쪽만 계속 이기면 경합을 검증하지 못한 것)
-        assertThat(paidCount).isPositive();
-        assertThat(expiredCount).isPositive();
         // PAID 인데 재고가 돌아갔거나, 두 번 복구된 건이 있으면 이 값이 어긋남
         assertThat(inventory.sumRemainingFromDb(ticket)).isEqualTo(rounds - stillHeld);
     }
@@ -263,17 +273,30 @@ class StockRestoreServiceTest extends DynamoTestBase {
                 .consistentRead(true)).item();
     }
 
-    private static <T> List<T> runConcurrently(int n, Callable<T> task) throws Exception {
-        ExecutorService pool = Executors.newFixedThreadPool(n);
-        List<Future<T>> futures = new ArrayList<>();
-        for (int i = 0; i < n; i++) {
-            futures.add(pool.submit(task));
-        }
-        List<T> results = new ArrayList<>();
-        for (Future<T> f : futures) {
-            results.add(f.get(1, TimeUnit.MINUTES));
-        }
-        pool.shutdown();
-        return results;
+    private record Race(boolean paid, RestoreResult expired) {
+    }
+
+    /** 결제(markPaid)와 만료 복구(restore EXPIRED)를 CountDownLatch 로 같은 순간에 출발시킴 */
+    private Race payAndExpireTogether(String rid) throws Exception {
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch go = new CountDownLatch(1);
+        List<Callable<Object>> tasks = List.of(
+                () -> {
+                    ready.countDown();
+                    go.await();
+                    return reservations.markPaid(rid);
+                },
+                () -> {
+                    ready.countDown();
+                    go.await();
+                    return restore.restore(rid, RestoreReason.EXPIRED);
+                },
+                () -> {
+                    ready.await(); // 두 작업이 모두 출발선에 선 뒤
+                    go.countDown(); // 동시에 출발
+                    return null;
+                });
+        List<Object> results = runConcurrently(tasks, 3);
+        return new Race((Boolean) results.get(0), (RestoreResult) results.get(1));
     }
 }
