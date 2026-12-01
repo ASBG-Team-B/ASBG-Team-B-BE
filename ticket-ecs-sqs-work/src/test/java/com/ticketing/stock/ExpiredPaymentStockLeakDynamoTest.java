@@ -6,7 +6,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.time.Duration;
 import java.time.Instant;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
@@ -24,7 +23,7 @@ import com.ticketing.stock.restore.StockRestoreService;
  * 재고는 복구하지 않습니다. 그 뒤 만료 API·스케줄러가 restore(EXPIRED) 를 불러도 예매가 이미 EXPIRED 라
  * ALREADY_RESTORED 로 끝나므로, 차감된 재고는 다시 팔 수 없게 됩니다.</p>
  */
-class ExpiredPaymentStockLeakTest extends DynamoTestBase {
+class ExpiredPaymentStockLeakDynamoTest extends DynamoTestBase {
 
     @Autowired
     StockInventoryService inventory;
@@ -35,13 +34,7 @@ class ExpiredPaymentStockLeakTest extends DynamoTestBase {
     @Autowired
     ReservationLifecycleService lifecycle;
 
-    /*
-     * 2026-12-01 실행 결과: restore 결과 ALREADY_RESTORED, 잔여 재고 0 (기대 1) → 실패로 재현됨.
-     * 수정 방향(수아 님과 협의): pay() 에서 기한이 지났으면 상태만 바꾸지 말고 recovery.recover(id, EXPIRED) 로
-     * 재고 복구와 함께 만료시키고, 결제 자체는 DynamoDB 모드에서 markPaid()(기한·상태를 한 번에 확인)를 쓰기.
-     * 수정이 들어가면 @Disabled 를 지워 회귀 테스트로 사용.
-     */
-    @Disabled("재현 테스트: ReservationLifecycleService.pay() 수정 후 활성화 (만료 결제 시 재고 누락)")
+    
     @Test
     void 기한이_지난_예매에_결제를_시도해도_재고는_돌아와야_한다() {
         String ticket = newTicketId();
