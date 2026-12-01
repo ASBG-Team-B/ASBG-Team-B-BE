@@ -63,14 +63,16 @@ public class DlqService {
 
         try {
             publisher.publish(msg);
-            dlqRepository.transition(dlqId, DlqStatus.REDRIVING, DlqStatus.REDRIVEN, handledBy);
-            return dlqRepository.findById(dlqId).orElseThrow();
         } catch (Exception e) {
             reservationRepository.transitionStatus(
                     event.getReservationId(), ReservationStatus.PENDING, ReservationStatus.FAILED, null, event.getErrorCode());
             dlqRepository.transition(dlqId, DlqStatus.REDRIVING, DlqStatus.QUARANTINED, handledBy);
             throw new BusinessException(ErrorCode.QUEUE_UNAVAILABLE, "DLQ 재발행에 실패했습니다.");
         }
+
+        // 발행에 성공한 뒤에는 예외가 나도 예매를 되돌리지 않는다.
+        dlqRepository.transition(dlqId, DlqStatus.REDRIVING, DlqStatus.REDRIVEN, handledBy);
+        return dlqRepository.findById(dlqId).orElseThrow();
     }
 
     public DlqEvent discard(long dlqId, String handledBy) {
