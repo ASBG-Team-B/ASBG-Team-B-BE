@@ -10,4 +10,7 @@ public interface ReservationRepository {
     Optional<Reservation> findById(String reservationId);
     boolean transitionStatus(String id, ReservationStatus expected, ReservationStatus next,
                              Instant expiresAt, String failReason);
+
+    /** CONFIRMED이고 결제 기한 전일 때만 PAID로 전이합니다. */
+    boolean markPaid(String reservationId);
 }

@@ -133,6 +133,7 @@ public class DynamoReservationRepository implements ReservationRepository {
      * false 면 이미 만료·결제됐다는 뜻이므로 결제 API는 409 를 돌려주면 됩니다.
      * 만료 복구(StockRestoreService)와 동시에 와도 조건식 때문에 둘 중 하나만 성공합니다.
      */
+    @Override
     public boolean markPaid(String reservationId) {
         String now = Times.now();
         try {
