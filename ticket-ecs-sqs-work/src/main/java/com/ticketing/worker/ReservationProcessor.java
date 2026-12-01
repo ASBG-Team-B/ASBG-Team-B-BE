@@ -23,7 +23,7 @@ public class ReservationProcessor {
 
     /**
      * @return true  = 처리 완료, 메시지 삭제(ack)
-     * @throws com.ticketing.stock.RetryableDeductionException 던지면 메시지를 삭제하지 않는다(재전달 → DLQ)
+     * @throws com.ticketing.stock.RetryableStockException 던지면 메시지를 삭제하지 않는다(재전달 → DLQ)
      */
     public boolean process(ReservationMessage m) {
         switch (m.eventType()) {

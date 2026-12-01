@@ -1,0 +1,73 @@
+# 재고 관련 DynamoDB 테이블 4개 (CloudFormation 템플릿)
+#
+# ⚠️ 아직 배포하지 않은 "틀"입니다. 이 파일만으로는 요금이 나가지 않습니다.
+#    팀과 저장소(MySQL vs DynamoDB)를 확정한 뒤 배포하세요.
+#
+# 배포 방법 (AWS CLI 설치 + 자격 증명 설정 후):
+#   aws cloudformation deploy --template-file infra/dynamodb-tables.yaml --stack-name ticketing-stock-tables
+#
+# 요금: 온디맨드(PAY_PER_REQUEST)라 켜 두기만 하면 거의 0원이고, 읽기/쓰기 요청 수와 저장 용량만큼 과금됩니다.
+#       테스트가 끝나면 스택을 지우세요:
+#   aws cloudformation delete-stack --stack-name ticketing-stock-tables
+
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Ticketing stock tables (reservations, ticket_stock, stock_deductions, stock_restore_logs)
+
+Resources:
+  # ① 예매 원장
+  ReservationsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: reservations
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: reservation_id, AttributeType: S }
+        - { AttributeName: user_id, AttributeType: S }
+        - { AttributeName: updated_at, AttributeType: S }
+      KeySchema:
+        - { AttributeName: reservation_id, KeyType: HASH }
+      GlobalSecondaryIndexes:
+        - IndexName: user_id-updated_at-index
+          KeySchema:
+            - { AttributeName: user_id, KeyType: HASH }
+            - { AttributeName: updated_at, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+
+  # ④ 재고 (샤딩). pk = "{ticket_item_id}#{shard_no}" 또는 "{ticket_item_id}#META"
+  TicketStockTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: ticket_stock
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: pk, AttributeType: S }
+      KeySchema:
+        - { AttributeName: pk, KeyType: HASH }
+
+  # ⑤ 차감 기록 (멱등성). 예매당 1건
+  StockDeductionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: stock_deductions
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: reservation_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: reservation_id, KeyType: HASH }
+
+  # ② 재고 복구 이력. 예매당 1건
+  StockRestoreLogsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: stock_restore_logs
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: reservation_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: reservation_id, KeyType: HASH }
+
+Outputs:
+  ReservationsTableArn: { Value: !GetAtt ReservationsTable.Arn }
+  TicketStockTableArn: { Value: !GetAtt TicketStockTable.Arn }
+  StockDeductionsTableArn: { Value: !GetAtt StockDeductionsTable.Arn }
+  StockRestoreLogsTableArn: { Value: !GetAtt StockRestoreLogsTable.Arn }
