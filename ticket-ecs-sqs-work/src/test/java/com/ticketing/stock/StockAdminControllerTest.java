@@ -120,6 +120,40 @@ class StockAdminControllerTest extends DynamoTestBase {
     }
 
     @Test
+    void 총_재고를_빠뜨리면_400이고_재고_0장으로_등록되지_않는다() throws Exception {
+        String ticket = newTicketId();
+        mvc.perform(post("/api/admin/stocks").header(ROLE, "ADMIN").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"ticketItemId\":\"" + ticket + "\",\"shardCount\":2}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+
+        assertThat(inventory.isRegistered(ticket)).isFalse();
+        // 막히지 않았으니 이후 제대로 등록할 수 있음
+        register(ticket, 10, 2).andExpect(status().isCreated());
+    }
+
+    @Test
+    void 총_재고_0을_직접_주면_매진_상태로_등록된다() throws Exception {
+        String ticket = newTicketId();
+        register(ticket, 0, 1)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.totalQuantity").value(0))
+                .andExpect(jsonPath("$.data.remaining").value(0));
+    }
+
+    @Test
+    void 등록_응답은_DynamoDB를_다시_읽지_않고_등록_결과로_만든다() {
+        String ticket = newTicketId();
+        StockInfo info = inventory.initialize(ticket, 7, 3);
+
+        assertThat(info.ticketItemId()).isEqualTo(ticket);
+        assertThat(info.totalQuantity()).isEqualTo(7);
+        assertThat(info.shardCount()).isEqualTo(3);
+        // 돌려준 값이 실제로 저장된 META 와 같음
+        assertThat(inventory.find(ticket)).contains(info);
+    }
+
+    @Test
     void 관리자가_아니면_403이고_등록되지_않는다() throws Exception {
         String ticket = newTicketId();
         String body = "{\"ticketItemId\":\"" + ticket + "\",\"totalQuantity\":10,\"shardCount\":1}";

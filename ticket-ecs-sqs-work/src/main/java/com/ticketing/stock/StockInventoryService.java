@@ -55,8 +55,12 @@ public class StockInventoryService {
      * 티켓 재고 등록. 총 재고를 샤드 수로 균등하게 나누고, 나머지는 0번 샤드에 넣습니다.
      * 같은 ticketItemId로 두 번 호출하면 META 조건(attribute_not_exists)에 걸려
      * {@link StockAlreadyRegisteredException} 이 납니다. (이미 팔린 재고를 덮어쓰지 않도록 재등록은 막음)
+     *
+     * @return 방금 등록한 정보. 등록 직후라 판매된 것이 없으므로 잔여 재고 = totalQuantity 입니다.
+     *         호출하는 쪽이 등록 결과를 DynamoDB 에서 다시 읽지 않아도 되게 돌려줍니다
+     *         (다시 읽다가 실패하면 이미 등록됐는데 오류로 응답하게 되므로).
      */
-    public void initialize(String ticketItemId, int totalQuantity, int shardCount) {
+    public StockInfo initialize(String ticketItemId, int totalQuantity, int shardCount) {
         if (shardCount < 1 || shardCount > MAX_SHARDS) {
             throw new IllegalArgumentException("shardCount는 1~" + MAX_SHARDS + " 사이여야 합니다: " + shardCount);
         }
@@ -109,6 +113,7 @@ public class StockInventoryService {
         } else {
             cache.markSoldOut(ticketItemId);
         }
+        return new StockInfo(ticketItemId, totalQuantity, shardCount, now);
     }
 
     /** 등록 정보(META 아이템). 등록 안 된 티켓이면 empty */

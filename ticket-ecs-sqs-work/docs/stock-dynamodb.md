@@ -72,7 +72,7 @@ curl.exe -X POST http://localhost:8080/api/admin/stocks -H "X-User-Role: ADMIN" 
 curl.exe http://localhost:8080/api/admin/stocks/T100 -H "X-User-Role: ADMIN"
 ```
 
-- `ticketItemId`에 `#`은 쓸 수 없음(샤드 키 구분자), `shardCount`는 1~99(생략하면 1), `totalQuantity`는 0 이상
+- `ticketItemId`에 `#`은 쓸 수 없음(샤드 키 구분자), `shardCount`는 1~99(생략하면 1), `totalQuantity`는 **필수**(0 이상, 빠뜨리면 400)
 - 권한은 다른 관리자 API(예매 수동 변경, DLQ)와 같은 `AdminGuard`(`X-User-Role: ADMIN`). JWT로 바뀌면 `AdminGuard`만 교체
 
 ## 5. 다른 곳에서 쓸 수 있는 것
@@ -120,5 +120,5 @@ stockRestoreService.restore(reservationId, RestoreReason.EXPIRED); // PAYMENT_FA
 | `SoldOutDecisionRaceTest` (3) | DynamoDB 호출을 가로채 "모든 샤드 시도 실패 직후 복구"를 재현 → 매진이 아니라 CONFIRMED, 다시 확인해도 없을 때만 매진 |
 | `DynamoReservationRepositoryTest` (7) | `ReservationRepository` 계약 (InMemory 와 같은 동작) |
 | `ReservationFlowDynamoTest` (1) | 접수 API → 큐 → 워커 → DynamoDB 전체 흐름 |
-| `StockAdminControllerTest` (7) | 재고 등록 API: 201·샤드 분배, 재등록 409(팔린 재고 유지), 미등록 조회 404, 잘못된 값 400, 관리자 아니면 403 |
+| `StockAdminControllerTest` (10) | 재고 등록 API: 201·샤드 분배, 재등록 409(팔린 재고 유지), 미등록 조회 404, 잘못된 값·총 재고 누락 400, 관리자 아니면 403 |
 | `ExpiryIndexTest` (3) | 만료 GSI: 기한 지난 CONFIRMED만 찾음(결제·기한 전·PENDING 제외), 오래된 순·limit, 찾아서 복구하면 인덱스에서 빠짐 |

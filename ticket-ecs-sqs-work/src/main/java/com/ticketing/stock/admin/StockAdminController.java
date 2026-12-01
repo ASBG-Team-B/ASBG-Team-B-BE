@@ -51,12 +51,17 @@ public class StockAdminController {
             @RequestHeader(value = "X-User-Role", required = false) String role,
             @Valid @RequestBody StockRegisterRequest req) {
         AdminGuard.requireAdmin(role);
+        StockInfo registered;
         try {
-            inventory.initialize(req.ticketItemId(), req.totalQuantity(), req.shardCountOrDefault());
+            registered = inventory.initialize(req.ticketItemId(), req.totalQuantity(), req.shardCountOrDefault());
         } catch (StockAlreadyRegisteredException e) {
             throw new BusinessException(ErrorCode.CONFLICT, e.getMessage());
         }
-        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.ok(load(req.ticketItemId())));
+        // 등록 트랜잭션이 끝난 뒤 DynamoDB 를 다시 읽지 않고 응답을 만듦.
+        // 다시 읽다가 실패하면 "등록은 됐는데 500" 이 되고, 재시도는 409 가 되어 결과를 알 수 없게 되므로.
+        // 방금 등록했으니 잔여 재고 = 총 재고
+        StockResponse body = StockResponse.of(registered, registered.totalQuantity());
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.ok(body));
     }
 
     @GetMapping("/{ticketItemId}")
