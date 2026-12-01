@@ -10,18 +10,25 @@ import com.ticketing.reservation.dto.ReservationAcceptResponse;
 import com.ticketing.reservation.dto.ReservationCreateRequest;
 import com.ticketing.reservation.dto.ReservationDetailResponse;
 import com.ticketing.reservation.repository.ReservationRepository;
+import com.ticketing.reservation.soldout.SoldOutChecker;
+import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.MDC;
 import org.springframework.stereotype.Service;
-import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
 public class ReservationService {
     private final ReservationRepository repository;
     private final MessagePublisher publisher;
+    private final SoldOutChecker soldOutChecker;
 
     public ReservationAcceptResponse accept(String userId, ReservationCreateRequest req) {
+        // 매진이면 PENDING 저장도 큐 발행도 하지 않고 바로 거절
+        if (soldOutChecker.isSoldOut(req.ticketItemId())) {
+            throw new BusinessException(ErrorCode.CONFLICT, "매진된 상품입니다.");
+        }
+
         String id = UUID.randomUUID().toString();
         repository.insertIfAbsent(new Reservation(id, userId, req.ticketItemId(), req.quantity()));
         try {
