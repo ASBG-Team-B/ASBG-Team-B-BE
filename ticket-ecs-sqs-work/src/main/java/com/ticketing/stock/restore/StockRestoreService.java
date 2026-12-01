@@ -1,6 +1,8 @@
 package com.ticketing.stock.restore;
 
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
@@ -34,8 +36,8 @@ import software.amazon.awssdk.services.dynamodb.model.Update;
  *   <li>[0] ① reservations: CONFIRMED → EXPIRED / CANCELLED_RESTORED, 조건 status = CONFIRMED
  *       (EXPIRED 는 추가로 expires_at <= 지금) → 결제(PAID)와 만료가 동시에 와도 하나만 성공</li>
  *   <li>[1] ⑤ stock_deductions: DEDUCTED → RESTORED, 조건 status = DEDUCTED → 재고 두 번 복구 방지</li>
- *   <li>[2] ④ ticket_stock: 차감했던 바로 그 샤드(shard_pk)에 remaining + q</li>
- *   <li>[3] ② stock_restore_logs: Put, 조건 attribute_not_exists(reservation_id) → 복구 이력 1건</li>
+ *   <li>[2] ② stock_restore_logs: Put, 조건 attribute_not_exists(reservation_id) → 복구 이력 1건</li>
+ *   <li>[3..] ④ ticket_stock: 차감 기록의 allocations 대로, 차감했던 바로 그 샤드들에 각각 remaining + take</li>
  * </ol>
  */
 @Service
@@ -44,8 +46,8 @@ public class StockRestoreService {
 
     private static final int IDX_RESERVATION = 0;
     private static final int IDX_DEDUCTION = 1;
-    private static final int IDX_STOCK = 2;
-    private static final int IDX_LOG = 3;
+    private static final int IDX_LOG = 2;
+    private static final int IDX_FIRST_STOCK = 3;
 
     private static final String DEDUCTED = "DEDUCTED";
     private static final String RESTORED = "RESTORED";
@@ -76,18 +78,19 @@ public class StockRestoreService {
             return RestoreResult.ALREADY_RESTORED;
         }
         String ticketItemId = d.get(Attr.TICKET_ITEM_ID).s();
-        String shardPk = d.get(Attr.SHARD_PK).s();
         int quantity = Integer.parseInt(d.get(Attr.QUANTITY).n());
+        Map<String, Integer> allocations = new LinkedHashMap<>();
+        d.get(Attr.ALLOCATIONS).m().forEach((shardPk, take) -> allocations.put(shardPk, Integer.parseInt(take.n())));
 
         // 2) 트랜잭션 (충돌이면 짧게 쉬고 재시도)
         int maxRetries = props.stock().maxConflictRetries();
         for (int attempt = 0; ; attempt++) {
             try {
                 dynamo.transactWriteItems(b -> b.transactItems(
-                        buildItems(reservationId, reason, ticketItemId, shardPk, quantity)));
+                        buildItems(reservationId, reason, ticketItemId, allocations, quantity)));
                 break;
             } catch (TransactionCanceledException e) {
-                RestoreResult result = classify(e, reservationId);
+                RestoreResult result = classify(e, reservationId, allocations.size());
                 if (result != null) {
                     return result;
                 }
@@ -106,7 +109,7 @@ public class StockRestoreService {
     }
 
     /** 조건 실패 사유 해석. 충돌(TransactionConflict)만 있으면 null → 재시도 */
-    private RestoreResult classify(TransactionCanceledException e, String reservationId) {
+    private RestoreResult classify(TransactionCanceledException e, String reservationId, int shardItems) {
         List<CancellationReason> reasons = e.cancellationReasons();
         if (failed(reasons, IDX_DEDUCTION) || failed(reasons, IDX_LOG)) {
             return RestoreResult.ALREADY_RESTORED;
@@ -119,8 +122,10 @@ public class StockRestoreService {
             }
             return RestoreResult.NOT_RESTORABLE; // PAID, 아직 기한 전 등
         }
-        if (failed(reasons, IDX_STOCK)) {
-            throw new IllegalStateException("차감했던 재고 샤드가 없습니다. reservationId=" + reservationId);
+        for (int i = IDX_FIRST_STOCK; i < IDX_FIRST_STOCK + shardItems; i++) {
+            if (failed(reasons, i)) {
+                throw new IllegalStateException("차감했던 재고 샤드가 없습니다. reservationId=" + reservationId);
+            }
         }
         return null;
     }
@@ -131,7 +136,8 @@ public class StockRestoreService {
     }
 
     private List<TransactWriteItem> buildItems(String reservationId, RestoreReason reason,
-                                               String ticketItemId, String shardPk, int quantity) {
+                                               String ticketItemId, Map<String, Integer> allocations,
+                                               int quantity) {
         String now = Times.now();
         AttributeValue rid = AttributeValue.fromS(reservationId);
         AttributeValue q = AttributeValue.fromN(Integer.toString(quantity));
@@ -169,15 +175,6 @@ public class StockRestoreService {
                         ":deducted", AttributeValue.fromS(DEDUCTED)))
                 .build()).build();
 
-        TransactWriteItem stockUpdate = TransactWriteItem.builder().update(Update.builder()
-                .tableName(props.tables().ticketStock())
-                .key(Map.of(Attr.PK, AttributeValue.fromS(shardPk)))
-                .updateExpression("SET #r = #r + :q, #u = :now")
-                .conditionExpression("attribute_exists(#pk)")
-                .expressionAttributeNames(Map.of("#r", Attr.REMAINING, "#u", Attr.UPDATED_AT, "#pk", Attr.PK))
-                .expressionAttributeValues(Map.of(":q", q, ":now", nowV))
-                .build()).build();
-
         TransactWriteItem logPut = TransactWriteItem.builder().put(Put.builder()
                 .tableName(props.tables().stockRestoreLogs())
                 .item(Map.of(
@@ -189,8 +186,18 @@ public class StockRestoreService {
                 .conditionExpression("attribute_not_exists(" + Attr.RESERVATION_ID + ")")
                 .build()).build();
 
-        // 순서가 중요: classify() 가 이 순서(0,1,2,3)로 취소 사유를 읽음
-        return List.of(reservationUpdate, deductionUpdate, stockUpdate, logPut);
+        // 순서가 중요: classify() 가 이 순서([0]예매 [1]차감기록 [2]이력 [3..]샤드)로 취소 사유를 읽음
+        List<TransactWriteItem> items = new ArrayList<>(List.of(reservationUpdate, deductionUpdate, logPut));
+        allocations.forEach((shardPk, take) -> items.add(TransactWriteItem.builder().update(Update.builder()
+                .tableName(props.tables().ticketStock())
+                .key(Map.of(Attr.PK, AttributeValue.fromS(shardPk)))
+                .updateExpression("SET #r = #r + :q, #u = :now")
+                .conditionExpression("attribute_exists(#pk)")
+                .expressionAttributeNames(Map.of("#r", Attr.REMAINING, "#u", Attr.UPDATED_AT, "#pk", Attr.PK))
+                .expressionAttributeValues(Map.of(
+                        ":q", AttributeValue.fromN(Integer.toString(take)), ":now", nowV))
+                .build()).build()));
+        return items;
     }
 
     private static void backoff(int attempt) {
