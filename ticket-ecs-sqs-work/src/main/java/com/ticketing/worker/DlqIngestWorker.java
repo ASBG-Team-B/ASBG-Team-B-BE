@@ -16,8 +16,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
- * DLQ 큐의 메시지를 dlq_events에 QUARANTINED로 적재하고, 처리 전(PENDING) 예매는 FAILED로 전이한다.
- * 적재가 끝날 때까지 메시지를 버리지 않고 재시도한다.
+- DLQ 큐의 메시지를 dlq_events에 QUARANTINED로 적재하고, 처리 전(PENDING) 예매는 FAILED로 전이한다.
+- 적재가 끝날 때까지 메시지를 버리지 않는다: 단기 재시도 → DLQ 큐 재투입 → 한도 초과 시 보관함.
  */
 @Component
 public class DlqIngestWorker {
@@ -25,11 +25,13 @@ public class DlqIngestWorker {
     private static final Logger log = LoggerFactory.getLogger(DlqIngestWorker.class);
 
     static final int MAX_ATTEMPTS = 5;
+    static final int MAX_REDRIVES = 3;
 
     private final InMemoryQueuePublisher queue;
     private final DlqEventRepository dlqRepository;
     private final ReservationRepository reservationRepository;
     private final long backoffMillis;
+    private final long redriveDelayMillis;
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "dlq-ingest-worker");
         t.setDaemon(true);
@@ -40,15 +42,17 @@ public class DlqIngestWorker {
     @Autowired
     public DlqIngestWorker(InMemoryQueuePublisher queue, DlqEventRepository dlqRepository,
                            ReservationRepository reservationRepository) {
-        this(queue, dlqRepository, reservationRepository, 200);
+        this(queue, dlqRepository, reservationRepository, 200, 5_000);
     }
 
     DlqIngestWorker(InMemoryQueuePublisher queue, DlqEventRepository dlqRepository,
-                    ReservationRepository reservationRepository, long backoffMillis) {
+                    ReservationRepository reservationRepository,
+                    long backoffMillis, long redriveDelayMillis) {
         this.queue = queue;
         this.dlqRepository = dlqRepository;
         this.reservationRepository = reservationRepository;
         this.backoffMillis = backoffMillis;
+        this.redriveDelayMillis = redriveDelayMillis;
     }
 
     @PostConstruct
@@ -65,7 +69,7 @@ public class DlqIngestWorker {
         });
     }
 
-    /** 적재에 성공할 때까지 봉투를 쥐고 재시도한다. 끝까지 실패하면 페이로드를 에러 로그로 남긴다. */
+    /** 적재에 성공할 때까지 봉투를 쥐고 재시도한다. 끝까지 실패하면 큐로 되돌리거나 보관함에 둔다. */
     void handle(QueueEnvelope env) {
         String reservationId = env.message().reservationId();
         for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
@@ -73,23 +77,28 @@ public class DlqIngestWorker {
                 ingest(env);
                 return;
             } catch (Exception e) {
-                if (attempt == MAX_ATTEMPTS) {
-                    log.error("DLQ 적재 최종 실패(수동 확인 필요): reservationId={}, payload={}",
-                            reservationId, env.message(), e);
-                    return;
-                }
-                log.warn("DLQ 적재 실패, 재시도: reservationId={}, attempt={}, cause={}",
+                log.warn("DLQ 적재 실패: reservationId={}, attempt={}, cause={}",
                         reservationId, attempt, e.toString());
-                if (!pause(backoffMillis * attempt)) {
-                    log.error("종료 신호로 DLQ 적재 중단(수동 확인 필요): reservationId={}, payload={}",
-                            reservationId, env.message());
-                    return;
+                if (attempt < MAX_ATTEMPTS && pause(backoffMillis * attempt)) {
+                    continue;
                 }
+                break;   // 시도 소진 또는 종료 신호
             }
         }
+        preserve(env);
     }
 
-    /** 1) 예매 전이를 먼저, 2) 격리 이벤트는 나중에. 일시 실패 후 재시도해도 이벤트가 중복되지 않는다. */
+    /** 적재하지 못한 봉투를 버리지 않는다. 한도 내에서는 큐로 되돌리고, 넘으면 보관함에 둔다. */
+    private void preserve(QueueEnvelope env) {
+        if (env.redriveCount() >= MAX_REDRIVES || !running) {
+            queue.park(env);
+            return;
+        }
+        pause(redriveDelayMillis);
+        queue.requeueDeadLetter(env);
+    }
+
+    /** 1) 예매 전이를 먼저, 2) 격리 이벤트는 나중에. 재시도해도 이벤트가 중복되지 않는다. */
     void ingest(QueueEnvelope env) {
         String reservationId = env.message().reservationId();
 
