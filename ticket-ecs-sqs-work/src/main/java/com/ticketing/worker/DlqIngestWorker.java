@@ -94,7 +94,10 @@ public class DlqIngestWorker {
             queue.park(env);
             return;
         }
-        pause(redriveDelayMillis);
+        if (!pause(redriveDelayMillis) || !running) {
+            queue.park(env);
+            return;
+        }
         queue.requeueDeadLetter(env);
     }
 
