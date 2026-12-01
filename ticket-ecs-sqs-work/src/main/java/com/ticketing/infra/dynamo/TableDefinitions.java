@@ -26,20 +26,30 @@ public final class TableDefinitions {
     }
 
     public static void createAll(DynamoDbClient client, TicketingProperties.Tables tables) {
-        // ① reservations: PK reservation_id, "내 예매 목록"용 GSI(user_id, updated_at)
+        // ① reservations: PK reservation_id
+        //    GSI 1: "내 예매 목록"용 (user_id, updated_at)
+        //    GSI 2: 만료 스케줄러용 (status, expires_at). expires_at 이 있는 예매만 인덱스에 들어감(희소 인덱스)
         create(client, CreateTableRequest.builder()
                 .tableName(tables.reservations())
                 .billingMode(BillingMode.PAY_PER_REQUEST)
                 .attributeDefinitions(
                         attr(Attr.RESERVATION_ID),
                         attr(Attr.USER_ID),
-                        attr(Attr.UPDATED_AT))
+                        attr(Attr.UPDATED_AT),
+                        attr(Attr.STATUS),
+                        attr(Attr.EXPIRES_AT))
                 .keySchema(hash(Attr.RESERVATION_ID))
-                .globalSecondaryIndexes(GlobalSecondaryIndex.builder()
-                        .indexName("user_id-updated_at-index")
-                        .keySchema(hash(Attr.USER_ID), range(Attr.UPDATED_AT))
-                        .projection(Projection.builder().projectionType(ProjectionType.ALL).build())
-                        .build())
+                .globalSecondaryIndexes(
+                        GlobalSecondaryIndex.builder()
+                                .indexName(Attr.USER_INDEX)
+                                .keySchema(hash(Attr.USER_ID), range(Attr.UPDATED_AT))
+                                .projection(Projection.builder().projectionType(ProjectionType.ALL).build())
+                                .build(),
+                        GlobalSecondaryIndex.builder()
+                                .indexName(Attr.EXPIRY_INDEX)
+                                .keySchema(hash(Attr.STATUS), range(Attr.EXPIRES_AT))
+                                .projection(Projection.builder().projectionType(ProjectionType.KEYS_ONLY).build())
+                                .build())
                 .build());
 
         // ④ ticket_stock: PK pk = "{ticket_item_id}#{shard_no}" 또는 "{ticket_item_id}#META"

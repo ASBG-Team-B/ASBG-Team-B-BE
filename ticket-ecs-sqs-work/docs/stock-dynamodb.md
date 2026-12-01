@@ -23,7 +23,7 @@ ECS에서는 `TICKETING_STORAGE=dynamodb`, `REDIS_HOST=<ElastiCache 주소>`만 
 
 | 테이블 | 키 | 역할 |
 | --- | --- | --- |
-| ① `reservations` | `reservation_id` (+GSI `user_id`, `updated_at`) | 예매 원장 |
+| ① `reservations` | `reservation_id` (+GSI `user_id`·`updated_at`, +GSI `status`·`expires_at`) | 예매 원장 |
 | ② `stock_restore_logs` | `reservation_id` | 재고 복구 이력 (예매당 1건) |
 | ④ `ticket_stock` | `pk` = `{ticketItemId}#{shardNo}` / `#META` | 샤딩된 재고 |
 | ⑤ `stock_deductions` | `reservation_id` | 차감 기록 (멱등성). `allocations`에 샤드별 차감 수량(예: `{"T100#1": 1, "T100#3": 1}`)을 남겨 복구 때 그대로 되돌림 |
@@ -61,28 +61,51 @@ ECS에서는 `TICKETING_STORAGE=dynamodb`, `REDIS_HOST=<ElastiCache 주소>`만 
 - 캐시 차감 결과가 음수면 키를 지워 다음 조회 때 다시 채움
 - 판매 가능 여부는 항상 DynamoDB 조건부 쓰기가 판단하므로 캐시가 틀려도 초과 판매는 생기지 않음
 
-## 4. 다른 곳에서 쓸 수 있는 것
+## 4. 재고 등록 API (관리자용, `dynamodb` 모드만)
+
+```powershell
+# 등록: 201 / 값 오류 400 / 관리자 아님 403 / 이미 등록됨 409 (재등록은 팔린 재고를 덮어쓰므로 막음)
+curl.exe -X POST http://localhost:8080/api/admin/stocks -H "X-User-Role: ADMIN" -H "Content-Type: application/json" `
+  -d '{\"ticketItemId\":\"T100\",\"totalQuantity\":100,\"shardCount\":4}'
+
+# 조회: 등록 정보 + 실제 잔여 재고(DynamoDB 합계) / 등록 안 됨 404
+curl.exe http://localhost:8080/api/admin/stocks/T100 -H "X-User-Role: ADMIN"
+```
+
+- `ticketItemId`에 `#`은 쓸 수 없음(샤드 키 구분자), `shardCount`는 1~99(생략하면 1), `totalQuantity`는 **필수**(0 이상, 빠뜨리면 400)
+- 권한은 다른 관리자 API(예매 수동 변경, DLQ)와 같은 `AdminGuard`(`X-User-Role: ADMIN`). JWT로 바뀌면 `AdminGuard`만 교체
+
+## 5. 다른 곳에서 쓸 수 있는 것
 
 ```java
-// 재고 등록 (관리용) — 샤드 수는 1부터 시작해 부하 테스트 보고 늘리기
+// 재고 등록 (위 API와 같음) — 샤드 수는 1부터 시작해 부하 테스트 보고 늘리기
 stockInventoryService.initialize("ITEM-1", 100, 4);
+
+// 등록된 티켓인지 (접수 API에서 등록 안 된 티켓 거절용. SoldOutChecker 와 같은 방식으로 연결할지 수아 님과 협의 중)
+boolean ok = stockInventoryService.isRegistered("ITEM-1");
+
+// 만료 스케줄러: 기한 지난 CONFIRMED 예매를 오래된 순으로 찾아서
+// POST /api/reservations/{id}/expire (X-User-Role: SERVICE) 를 부르거나 직접 복구
+for (String id : dynamoReservationRepository.findExpiredConfirmedIds(Instant.now(), 100)) {
+    stockRestoreService.restore(id, RestoreReason.EXPIRED); // 그사이 결제됐으면 조건에 걸려 복구 안 됨
+}
 
 // 잔여 재고 조회 (Redis → 없으면 DynamoDB 합계, TTL 30초)
 long remaining = stockInventoryService.getRemaining("ITEM-1");
 
-// 접수 API 빠른 거절
-if (stockCache.isSoldOut(ticketItemId)) { /* 409 */ }
+// 접수 API 매진 빠른 거절 → 수아 님 CacheSoldOutChecker 가 이미 사용 중 (409)
+stockCache.isSoldOut(ticketItemId);
 
 // 결제 (CONFIRMED → PAID, 기한 안일 때만). false 면 409
 dynamoReservationRepository.markPaid(reservationId);
 
-// 만료·결제 실패·오류 시 재고 복구 (/expire, /restore API 또는 Lambda)
+// 만료·결제 실패·오류 시 재고 복구 → 수아 님 /expire, /restore API (DynamoReservationRecovery) 가 이걸 부름
 stockRestoreService.restore(reservationId, RestoreReason.EXPIRED); // PAYMENT_FAILED, WORKER_ERROR
 ```
 
 `StockCache`, `StockInventoryService`, `StockRestoreService`, `DynamoReservationRepository`는 `dynamodb` 모드에서만 빈이 생깁니다.
 
-## 5. 테스트
+## 6. 테스트
 
 ```powershell
 .\gradlew.bat test
@@ -97,3 +120,5 @@ stockRestoreService.restore(reservationId, RestoreReason.EXPIRED); // PAYMENT_FA
 | `SoldOutDecisionRaceTest` (3) | DynamoDB 호출을 가로채 "모든 샤드 시도 실패 직후 복구"를 재현 → 매진이 아니라 CONFIRMED, 다시 확인해도 없을 때만 매진 |
 | `DynamoReservationRepositoryTest` (7) | `ReservationRepository` 계약 (InMemory 와 같은 동작) |
 | `ReservationFlowDynamoTest` (1) | 접수 API → 큐 → 워커 → DynamoDB 전체 흐름 |
+| `StockAdminControllerTest` (10) | 재고 등록 API: 201·샤드 분배, 재등록 409(팔린 재고 유지), 미등록 조회 404, 잘못된 값·총 재고 누락 400, 관리자 아니면 403 |
+| `ExpiryIndexTest` (3) | 만료 GSI: 기한 지난 CONFIRMED만 찾음(결제·기한 전·PENDING 제외), 오래된 순·limit, 찾아서 복구하면 인덱스에서 빠짐 |
