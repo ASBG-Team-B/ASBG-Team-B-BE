@@ -9,7 +9,6 @@ import java.time.Instant;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
-/** 메모리 모드용: 재고 없이 예매 상태만 영아님 복구 규칙과 같게 전이한다. */
 @Component
 @ConditionalOnProperty(name = "ticketing.storage", havingValue = "memory", matchIfMissing = true)
 public class InMemoryReservationRecovery implements ReservationRecovery {
@@ -29,21 +28,31 @@ public class InMemoryReservationRecovery implements ReservationRecovery {
         ReservationStatus target = reason.targetStatus();
         ReservationStatus status = r.getStatus();
 
-        if (status == target) {
+        if (isRestored(status)) {
             return RestoreResult.ALREADY_RESTORED;
         }
         if (status == ReservationStatus.PENDING || status == ReservationStatus.FAILED) {
-            return RestoreResult.NOTHING_TO_RESTORE;     // 재고가 차감된 적 없음
+            return RestoreResult.NOTHING_TO_RESTORE;
         }
         if (status != ReservationStatus.CONFIRMED) {
-            return RestoreResult.NOT_RESTORABLE;         // PAID 등
+            return RestoreResult.NOT_RESTORABLE;
         }
         if (reason == RestoreReason.EXPIRED
                 && (r.getExpiresAt() == null || r.getExpiresAt().isAfter(Instant.now()))) {
-            return RestoreResult.NOT_RESTORABLE;         // 아직 결제 기한 전
+            return RestoreResult.NOT_RESTORABLE;
         }
         boolean changed = repository.transitionStatus(reservationId, ReservationStatus.CONFIRMED,
                 target, r.getExpiresAt(), null);
-        return changed ? RestoreResult.RESTORED : RestoreResult.ALREADY_RESTORED;
+        if (changed) {
+            return RestoreResult.RESTORED;
+        }
+        boolean restored = repository.findById(reservationId)
+                .map(latest -> isRestored(latest.getStatus()))
+                .orElse(false);
+        return restored ? RestoreResult.ALREADY_RESTORED : RestoreResult.NOT_RESTORABLE;
+    }
+
+    private static boolean isRestored(ReservationStatus status) {
+        return status == ReservationStatus.EXPIRED || status == ReservationStatus.CANCELLED_RESTORED;
     }
 }
