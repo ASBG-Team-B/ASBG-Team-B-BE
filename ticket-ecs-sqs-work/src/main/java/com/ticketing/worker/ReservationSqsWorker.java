@@ -2,6 +2,7 @@ package com.ticketing.worker;
 
 import com.ticketing.messaging.InMemoryQueuePublisher;
 import com.ticketing.messaging.QueueEnvelope;
+import com.ticketing.stock.RetryableStockException;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import java.util.concurrent.ExecutorService;
@@ -45,14 +46,15 @@ public class ReservationSqsWorker {
         }
     }
 
-    /** 메시지 1건 처리: 성공이면 삭제, 예외면 삭제하지 않고 재전달/DLQ 판단 */
+    /** 메시지 1건 처리: 정상 완료 시 삭제, 예외 시 삭제하지 않고 재전달/DLQ 판단 */
     void handle(QueueEnvelope env) {
         try {
-            if (processor.process(env.message())) {
-                queue.delete(env);
-            } else {
-                queue.release(env);
-            }
+            processor.process(env.message());
+            queue.delete(env);
+        } catch (RetryableStockException e) {
+            log.warn("재시도 대상 예외로 메시지 릴리즈(삭제 안 함): reservationId={}, receiveCount={}, cause={}",
+                    env.message().reservationId(), env.receiveCount(), e.toString());
+            queue.release(env);
         } catch (Exception e) {
             log.warn("처리 실패(삭제 안 함): reservationId={}, receiveCount={}, cause={}",
                     env.message().reservationId(), env.receiveCount(), e.toString());
