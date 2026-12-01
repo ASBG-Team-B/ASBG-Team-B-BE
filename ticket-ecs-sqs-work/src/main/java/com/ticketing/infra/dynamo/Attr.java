@@ -30,7 +30,8 @@ public final class Attr {
     public static final String TOTAL_QUANTITY = "total_quantity";
 
     // ⑤ stock_deductions
-    public static final String SHARD_PK = "shard_pk";
+    /** 차감한 샤드별 수량. Map(샤드 pk → 수량), 예: {"T100#1": 1, "T100#3": 1}. 복구할 때 이대로 되돌림 */
+    public static final String ALLOCATIONS = "allocations";
 
     // ② stock_restore_logs
     public static final String RESTORED_QUANTITY = "restored_quantity";
