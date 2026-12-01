@@ -60,4 +60,24 @@ class InMemoryReservationRecoveryTest {
 
         assertEquals(RestoreResult.NOTHING_TO_RESTORE, recovery.recover("R5", RestoreReason.WORKER_ERROR));
     }
+
+    @Test
+    void 전이_직전에_PAID가_되면_NOT_RESTORABLE() {
+        InMemoryReservationRepository racing = new InMemoryReservationRepository() {
+            @Override
+            public boolean transitionStatus(String id, ReservationStatus expected, ReservationStatus next,
+                                            Instant expiresAt, String failReason) {
+                if (next == ReservationStatus.CANCELLED_RESTORED) {
+                    super.transitionStatus(id, ReservationStatus.CONFIRMED, ReservationStatus.PAID, null, null);
+                }
+                return super.transitionStatus(id, expected, next, expiresAt, failReason);
+            }
+        };
+        racing.insertIfAbsent(new Reservation("R6", "U1", "ITEM-1", 1));
+        racing.transitionStatus("R6", ReservationStatus.PENDING, ReservationStatus.CONFIRMED,
+                Instant.now().plusSeconds(600), null);
+        assertEquals(RestoreResult.NOT_RESTORABLE,
+                new InMemoryReservationRecovery(racing).recover("R6", RestoreReason.PAYMENT_FAILED));
+        assertEquals(ReservationStatus.PAID, racing.findById("R6").orElseThrow().getStatus());
+    }
 }
