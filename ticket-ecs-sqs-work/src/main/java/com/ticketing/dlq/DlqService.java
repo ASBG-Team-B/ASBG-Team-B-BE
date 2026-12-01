@@ -29,8 +29,9 @@ public class DlqService {
         DlqEvent event = dlqRepository.findById(dlqId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.DLQ_ITEM_NOT_FOUND, "DLQ 항목을 찾을 수 없습니다."));
 
-        if (!"WORKER_ERROR".equals(event.getErrorCode())) {
-            throw new BusinessException(ErrorCode.CONFLICT, "WORKER_ERROR 건만 재처리할 수 있습니다.");
+        String errorCode = event.getErrorCode();
+        if (!"WORKER_ERROR".equals(errorCode) && !"MAX_RECEIVE_COUNT_EXCEEDED".equals(errorCode)) {
+            throw new BusinessException(ErrorCode.CONFLICT, "WORKER_ERROR 또는 MAX_RECEIVE_COUNT_EXCEEDED 건만 재처리할 수 있습니다.");
         }
 
         if (!dlqRepository.transition(dlqId, DlqStatus.QUARANTINED, DlqStatus.REDRIVING, handledBy)) {
