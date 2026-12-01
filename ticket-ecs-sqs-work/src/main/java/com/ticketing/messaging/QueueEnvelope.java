@@ -4,6 +4,7 @@ package com.ticketing.messaging;
 public class QueueEnvelope {
     private final ReservationMessage message;
     private int receiveCount;
+    private int redriveCount;
 
     public QueueEnvelope(ReservationMessage message) {
         this.message = message;
@@ -11,5 +12,8 @@ public class QueueEnvelope {
 
     public ReservationMessage message() { return message; }
     public int receiveCount() { return receiveCount; }
+    /** DLQ 적재가 실패해 다시 큐에 되돌려진 횟수 */
+    public int redriveCount() { return redriveCount; }
     void increaseReceiveCount() { receiveCount++; }
+    void increaseRedriveCount() { redriveCount++; }
 }

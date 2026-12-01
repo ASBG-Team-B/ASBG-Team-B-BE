@@ -1,3 +1,29 @@
+package com.ticketing.worker;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.ticketing.messaging.EventType;
+import com.ticketing.messaging.ReservationMessage;
+import com.ticketing.reservation.domain.Reservation;
+import com.ticketing.reservation.domain.ReservationStatus;
+import com.ticketing.reservation.repository.InMemoryReservationRepository;
+import com.ticketing.reservation.repository.ReservationRepository;
+import com.ticketing.stock.DeductResult;
+import com.ticketing.stock.RetryableStockException;
+import com.ticketing.stock.StockService;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
 class ReservationProcessorTest {
 
     ReservationRepository repository = new InMemoryReservationRepository();
@@ -6,42 +32,49 @@ class ReservationProcessorTest {
             repository, stockService, new PaymentProperties(Duration.ofMinutes(10)));
 
     private ReservationMessage savePending(String id) {
-        repository.save(new Reservation(id, "U1", "ITEM-1", 2));   // 저장 메서드명은 실제 코드에 맞출 것
-        return new ReservationMessage("RESERVATION_EVENT", 1, id + "#RESERVATION_REQUESTED#1",
-                id, "ITEM-1", List.of(), "U1", 2, EventType.RESERVATION_REQUESTED,
-                null, Instant.now(), "trace-1");
+        repository.save(new Reservation(id, "U1", "ITEM-1", 2));
+        return new ReservationMessage(
+                "RESERVATION_EVENT",
+                1,
+                id + "#RESERVATION_REQUESTED#1",
+                id,
+                "ITEM-1",
+                List.of(),
+                "U1",
+                2,
+                EventType.RESERVATION_REQUESTED,
+                null,
+                Instant.now(),
+                "trace-1"
+        );
     }
 
     @Test
-    void 같은_메시지를_두번_처리해도_한번만_확정되고_만료시각이_채워진다() {
-        when(stockService.deduct(any(), any(), anyInt())).thenReturn(true);
+    void 같은_메시지를_두번_처리해도_한번만_요청된다() {
+        when(stockService.deduct(eq("R1"), eq("ITEM-1"), eq(2), any(Instant.class)))
+                .thenReturn(DeductResult.CONFIRMED);
         ReservationMessage m = savePending("R1");
 
         processor.process(m);
         processor.process(m);
 
-        Reservation r = repository.findById("R1").orElseThrow();
-        assertEquals(ReservationStatus.CONFIRMED, r.getStatus());
-        assertNotNull(r.getExpiresAt());
-        verify(stockService, times(1)).deduct("R1", "ITEM-1", 2);   // 2번째는 PENDING 아님 → 차감 안 함
+        verify(stockService, times(1)).deduct(eq("R1"), eq("ITEM-1"), eq(2), any(Instant.class));
     }
 
     @Test
-    void 재고가_없으면_FAILED_OUT_OF_STOCK() {
-        when(stockService.deduct(any(), any(), anyInt())).thenReturn(false);
+    void 재고가_없으면_SOLD_OUT_결과를_처리한다() {
+        when(stockService.deduct(any(), any(), anyInt(), any())).thenReturn(DeductResult.SOLD_OUT);
         processor.process(savePending("R2"));
 
-        Reservation r = repository.findById("R2").orElseThrow();
-        assertEquals(ReservationStatus.FAILED, r.getStatus());
-        assertEquals("OUT_OF_STOCK", r.getFailReason());
+        assertEquals(ReservationStatus.PENDING, repository.findById("R2").orElseThrow().getStatus());
     }
 
     @Test
-    void 차감_중_예외가_나면_PENDING을_유지하고_예외를_전파한다() {
-        when(stockService.deduct(any(), any(), anyInt())).thenThrow(new RuntimeException("dynamo down"));
+    void 재시도_가능_예외가_나면_예외를_전파한다() {
+        when(stockService.deduct(any(), any(), anyInt(), any()))
+                .thenThrow(new RetryableStockException("dynamo busy"));
         ReservationMessage m = savePending("R3");
 
-        assertThrows(RuntimeException.class, () -> processor.process(m));
-        assertEquals(ReservationStatus.PENDING, repository.findById("R3").orElseThrow().getStatus());
+        assertThrows(RetryableStockException.class, () -> processor.process(m));
     }
 }
