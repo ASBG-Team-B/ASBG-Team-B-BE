@@ -24,14 +24,24 @@ Resources:
         - { AttributeName: reservation_id, AttributeType: S }
         - { AttributeName: user_id, AttributeType: S }
         - { AttributeName: updated_at, AttributeType: S }
+        - { AttributeName: status, AttributeType: S }
+        - { AttributeName: expires_at, AttributeType: S }
       KeySchema:
         - { AttributeName: reservation_id, KeyType: HASH }
       GlobalSecondaryIndexes:
+        # "내 예매 목록"
         - IndexName: user_id-updated_at-index
           KeySchema:
             - { AttributeName: user_id, KeyType: HASH }
             - { AttributeName: updated_at, KeyType: RANGE }
           Projection: { ProjectionType: ALL }
+        # 만료 스케줄러: status = CONFIRMED AND expires_at <= 지금 인 예매 찾기
+        # expires_at 이 있는 예매만 들어가는 희소 인덱스. 키만 담고(KEYS_ONLY) 처리는 restore() 가 조건부로 다시 확인
+        - IndexName: status-expires_at-index
+          KeySchema:
+            - { AttributeName: status, KeyType: HASH }
+            - { AttributeName: expires_at, KeyType: RANGE }
+          Projection: { ProjectionType: KEYS_ONLY }
 
   # ④ 재고 (샤딩). pk = "{ticket_item_id}#{shard_no}" 또는 "{ticket_item_id}#META"
   TicketStockTable:

@@ -21,6 +21,10 @@ public final class Attr {
     public static final String EXPIRES_AT = "expires_at";
     /** FAILED·CANCELLED_RESTORED 등일 때 사유 (예: SOLD_OUT, QUEUE_UNAVAILABLE, PAYMENT_FAILED) */
     public static final String FAIL_REASON = "fail_reason";
+    /** "내 예매 목록"용 GSI (user_id, updated_at) */
+    public static final String USER_INDEX = "user_id-updated_at-index";
+    /** 만료 스케줄러용 GSI (status, expires_at). 기한이 지난 CONFIRMED 예매를 찾음 */
+    public static final String EXPIRY_INDEX = "status-expires_at-index";
 
     // ④ ticket_stock
     public static final String PK = "pk";

@@ -1,7 +1,9 @@
 package com.ticketing.reservation.repository;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -18,6 +20,7 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException;
 import software.amazon.awssdk.services.dynamodb.model.GetItemResponse;
+import software.amazon.awssdk.services.dynamodb.model.QueryResponse;
 
 /**
  * ① reservations 테이블 (DynamoDB). ticketing.storage=dynamodb 일 때 InMemoryReservationRepository 대신 쓰입니다.
@@ -150,6 +153,43 @@ public class DynamoReservationRepository implements ReservationRepository {
         } catch (ConditionalCheckFailedException expiredOrPaid) {
             return false;
         }
+    }
+
+    /**
+     * 만료 스케줄러용: 결제 기한이 지난 CONFIRMED 예매 ID 를 기한이 오래된 순으로 최대 limit 개.
+     * status-expires_at-index (GSI) 를 읽습니다.
+     *
+     * <p>GSI 는 최종 일관성이라 방금 결제된 예매가 잠깐 섞여 나올 수 있습니다. 그래도 호출하는 쪽은
+     * {@code StockRestoreService.restore(id, RestoreReason.EXPIRED)} 로 처리하면 되고, restore 가
+     * "CONFIRMED 이고 기한이 지났을 때만" 조건으로 다시 확인하므로 결제된 예매가 만료되는 일은 없습니다.</p>
+     */
+    public List<String> findExpiredConfirmedIds(Instant now, int limit) {
+        if (limit < 1) {
+            throw new IllegalArgumentException("limit은 1 이상이어야 합니다: " + limit);
+        }
+        List<String> ids = new ArrayList<>();
+        Map<String, AttributeValue> startKey = null;
+        do {
+            Map<String, AttributeValue> exclusiveStart = startKey;
+            QueryResponse res = dynamo.query(b -> {
+                b.tableName(table)
+                        .indexName(Attr.EXPIRY_INDEX)
+                        .keyConditionExpression("#s = :confirmed AND #e <= :now")
+                        .expressionAttributeNames(Map.of("#s", Attr.STATUS, "#e", Attr.EXPIRES_AT))
+                        .expressionAttributeValues(Map.of(
+                                ":confirmed", s(ReservationStatus.CONFIRMED.name()),
+                                ":now", s(Times.format(now))))
+                        .limit(limit - ids.size());
+                if (exclusiveStart != null) {
+                    b.exclusiveStartKey(exclusiveStart);
+                }
+            });
+            for (Map<String, AttributeValue> item : res.items()) {
+                ids.add(item.get(Attr.RESERVATION_ID).s());
+            }
+            startKey = res.hasLastEvaluatedKey() && !res.lastEvaluatedKey().isEmpty() ? res.lastEvaluatedKey() : null;
+        } while (startKey != null && ids.size() < limit);
+        return ids;
     }
 
     private static AttributeValue s(String v) {
