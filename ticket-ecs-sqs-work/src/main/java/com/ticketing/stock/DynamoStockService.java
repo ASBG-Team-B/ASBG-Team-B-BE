@@ -48,9 +48,19 @@ import software.amazon.awssdk.services.dynamodb.model.Update;
  *   <li>스냅샷 재확인: 모든 샤드 시도가 실패하면 <b>수량과 관계없이</b> 모든 샤드를 TransactGetItems 스냅샷으로 읽어
  *       계획을 다시 세웁니다. 한 샤드로 부족하지만 합계는 충분한 경우(예: 2장 요청, 샤드마다 1장)는 여러 샤드에서 나눠 빼고,
  *       시도하는 사이 다른 샤드로 재고가 복구된 경우(예: [0,1] 에서 A 실패 → A 복구 → B 구매로 B 실패)도 놓치지 않습니다.</li>
- *   <li>스냅샷 합계도 부족할 때만 FAILED(fail_reason=SOLD_OUT) 입니다. 그래서 재고가 남아 있는데 실패하는 일은 없습니다.</li>
+ *   <li>스냅샷 합계가 요청 수량보다 적을 때만 FAILED(fail_reason=SOLD_OUT) 입니다.</li>
  * </ol>
- * 매진 처리는 재고를 건드리지 않으므로 별도의 조건부 쓰기(status = PENDING)로 해도 정합성이 유지됩니다.
+ *
+ * <h3>SOLD_OUT 의 의미와 보장 범위</h3>
+ * <ul>
+ *   <li><b>SOLD_OUT = "스냅샷 시점의 잔여 재고가 요청 수량보다 적었다"</b> 입니다. 재고 0장을 뜻하지 않습니다.
+ *       예: 1장 남았을 때 2장 요청은 SOLD_OUT 입니다.</li>
+ *   <li>보장은 <b>스냅샷을 읽은 시점 기준</b>입니다. 스냅샷을 읽은 뒤 FAILED 를 쓰기 전에 다른 예매의 복구가 커밋되면,
+ *       이 예매는 FAILED 로 남고 재고는 그 뒤에 다시 생길 수 있습니다. 결과는 스냅샷 시점과는 일치하므로 정합성 문제는 아니며,
+ *       복구가 매진 플래그를 끄므로 이후 예매는 그 재고를 정상적으로 살 수 있습니다.</li>
+ *   <li>캐시의 매진 플래그({@code stock:{id}:soldout})는 이와 달리 <b>스냅샷 합계가 0일 때만</b> 켭니다.</li>
+ *   <li>매진 처리는 재고를 건드리지 않으므로 별도의 조건부 쓰기(status = PENDING)로 해도 재고 정합성이 유지됩니다.</li>
+ * </ul>
  */
 @Service
 @ConditionalOnProperty(name = "ticketing.storage", havingValue = TicketingProperties.DYNAMODB)
@@ -114,7 +124,7 @@ public class DynamoStockService implements StockService {
             return retried;
         }
 
-        // 3) 스냅샷 합계도 부족할 때만 매진
+        // 3) 스냅샷 합계가 요청 수량보다 적을 때만 매진 (스냅샷 시점 기준. 그 뒤에 커밋된 복구는 이 예매에 반영되지 않음)
         return handleSoldOut(reservationId, ticketItemId);
     }
 
@@ -122,7 +132,7 @@ public class DynamoStockService implements StockService {
      * 샤드별 잔여를 읽고 여러 샤드에서 나눠 빼는 계획을 세워 한 트랜잭션으로 보냅니다.
      * 그 사이 다른 요청이 샤드를 줄여 조건이 깨지면 다시 읽고 다시 계획합니다.
      *
-     * @return 처리 결과, 또는 합계가 부족하면 null (→ 매진 처리)
+     * @return 처리 결과, 또는 스냅샷 합계가 요청 수량보다 적으면 null (→ 매진 처리)
      */
     private DeductResult deductAcrossShards(String reservationId, String ticketItemId, int quantity,
                                            Instant expiresAt) {
@@ -183,7 +193,8 @@ public class DynamoStockService implements StockService {
         boolean changed = reservations.transitionStatus(reservationId, ReservationStatus.PENDING,
                 ReservationStatus.FAILED, null, FAIL_REASON_SOLD_OUT);
 
-        // 진짜 0장인지 DynamoDB로 확인한 뒤에만 매진 플래그를 켬
+        // 예매의 SOLD_OUT 은 "요청 수량보다 적음"이지만, 캐시 매진 플래그는 "0장"일 때만 켬
+        // (예: 1장 남았을 때 2장 요청은 SOLD_OUT 이어도, 1장 요청은 계속 받아야 하므로 플래그는 켜지 않음)
         long remaining = inventory.sumRemainingFromDb(ticketItemId);
         cache.setRemaining(ticketItemId, remaining);
         if (remaining == 0) {

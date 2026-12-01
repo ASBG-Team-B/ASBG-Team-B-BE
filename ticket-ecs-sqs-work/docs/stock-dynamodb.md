@@ -37,7 +37,7 @@ ECS에서는 `TICKETING_STORAGE=dynamodb`, `REDIS_HOST=<ElastiCache 주소>`만 
 | 결과 | 예매 상태 | 워커 |
 | --- | --- | --- |
 | `CONFIRMED` | CONFIRMED + `expires_at`(워커가 넘긴 값) | 삭제 |
-| `SOLD_OUT` | **FAILED + `fail_reason=SOLD_OUT`** | 삭제 |
+| `SOLD_OUT` | **FAILED + `fail_reason=SOLD_OUT`** (스냅샷 시점의 잔여 재고가 **요청 수량보다 적음**. 0장이라는 뜻은 아님) | 삭제 |
 | `ALREADY_PROCESSED` | 그대로 (중복 메시지) | 삭제 |
 | `RESERVATION_NOT_FOUND` | 없음 | 삭제 |
 | `RetryableStockException` | 그대로 | 삭제 안 함 → 재전달 → DLQ |
@@ -49,7 +49,12 @@ ECS에서는 `TICKETING_STORAGE=dynamodb`, `REDIS_HOST=<ElastiCache 주소>`만 
 2. 모든 샤드 시도가 실패하면 **수량과 관계없이** 모든 샤드를 `TransactGetItems` 스냅샷으로 다시 읽어 계획
    - 한 샤드로는 부족하지만 합계가 충분하면 → **여러 샤드에서 나눠 차감** (한 트랜잭션)
    - 시도하는 사이 다른 샤드로 재고가 복구된 경우도 여기서 다시 잡아냄
-3. 스냅샷 합계도 부족할 때만 `FAILED(SOLD_OUT)` → 재고가 남았는데 매진 처리되는 일이 없음
+3. 스냅샷 합계가 요청 수량보다 적을 때만 `FAILED(SOLD_OUT)`
+
+**`SOLD_OUT`의 의미와 보장 범위**
+- `SOLD_OUT` = "스냅샷 시점의 잔여 재고가 **요청 수량보다 적었다**"입니다. 0장을 뜻하지 않습니다. (예: 1장 남았을 때 2장 요청 → `SOLD_OUT`)
+- 보장은 **스냅샷을 읽은 시점 기준**입니다. 스냅샷을 읽은 뒤 `FAILED`를 쓰기 전에 다른 예매의 복구가 커밋되면, 이 예매는 `FAILED`로 남고 재고는 그 뒤에 다시 생길 수 있습니다. 결과는 스냅샷 시점과 일치하므로 정합성 문제는 아니고, 복구가 매진 플래그를 끄므로 이후 예매는 그 재고를 정상적으로 살 수 있습니다.
+- 캐시의 매진 플래그(`stock:{id}:soldout`)는 이와 달리 **스냅샷 합계가 0일 때만** 켭니다. 1장 남았을 때 2장 요청이 `SOLD_OUT`이 돼도 1장 요청은 계속 받습니다.
 
 **캐시**
 - 잔여 재고 키와 매진 플래그 모두 TTL 30초. 늦게 도착한 갱신으로 값이 잠깐 틀려도 TTL 안에 DynamoDB 값으로 돌아옴
