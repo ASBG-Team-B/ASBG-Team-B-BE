@@ -31,16 +31,31 @@ public class ReservationLifecycleService {
         if (current != ReservationStatus.CONFIRMED) {
             throw new BusinessException(ErrorCode.CONFLICT, "결제 가능한 상태가 아닙니다: " + current);
         }
-        if (r.getExpiresAt() != null && !r.getExpiresAt().isAfter(Instant.now())) {
-            repository.transitionStatus(reservationId, ReservationStatus.CONFIRMED, ReservationStatus.EXPIRED, r.getExpiresAt(), "EXPIRED");
+        if (repository.markPaid(reservationId)) {
+            return toDetail(repository.findById(reservationId).orElseThrow());
+        }
+
+        Reservation latest = repository.findById(reservationId).orElseThrow();
+        if (latest.getStatus() == ReservationStatus.PAID) {
+            return toDetail(latest);
+        }
+
+        boolean overdue = latest.getExpiresAt() != null && !latest.getExpiresAt().isAfter(Instant.now());
+        if (latest.getStatus() == ReservationStatus.CONFIRMED && overdue) {
+            try {
+                recovery.recover(reservationId, RestoreReason.EXPIRED);
+            } catch (RetryableStockException e) {
+                throw new BusinessException(ErrorCode.RESTORE_FAILED,
+                        "만료된 예매의 재고 복구 지연으로 결제 처리에 실패했습니다.");
+            }
             throw new BusinessException(ErrorCode.CONFLICT, "결제 기한이 만료된 예매입니다.");
         }
 
-        boolean changed = repository.transitionStatus(reservationId, ReservationStatus.CONFIRMED, ReservationStatus.PAID, null, null);
-        if (!changed) {
-            throw new BusinessException(ErrorCode.CONFLICT, "결제 처리 중 상태가 변경되었습니다.");
+        if (latest.getStatus() == ReservationStatus.EXPIRED) {
+            throw new BusinessException(ErrorCode.CONFLICT, "결제 기한이 만료된 예매입니다.");
         }
-        return toDetail(repository.findById(reservationId).orElseThrow());
+
+        throw new BusinessException(ErrorCode.CONFLICT, "결제 처리 중 상태가 변경되었습니다.");
     }
 
     public ReservationDetailResponse cancel(String userId, String reservationId) {

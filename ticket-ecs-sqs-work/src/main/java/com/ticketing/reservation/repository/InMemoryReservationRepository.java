@@ -38,4 +38,17 @@ public class InMemoryReservationRepository implements ReservationRepository {
         });
         return changed[0];
     }
+    @Override
+    public boolean markPaid(String reservationId) {
+        boolean[] changed = {false};
+        store.computeIfPresent(reservationId, (k, v) -> {
+            if (v.getStatus() == ReservationStatus.CONFIRMED
+                    && v.getExpiresAt() != null && v.getExpiresAt().isAfter(Instant.now())) {
+                v.changeTo(ReservationStatus.PAID, v.getExpiresAt(), v.getFailReason());
+                changed[0] = true;
+            }
+            return v;
+        });
+        return changed[0];
+    }
 }
