@@ -1,6 +1,8 @@
 package com.ticketing.messaging;
 
+import java.util.List;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -15,6 +17,8 @@ public class InMemoryQueuePublisher implements MessagePublisher {
 
     private final BlockingQueue<QueueEnvelope> queue = new LinkedBlockingQueue<>();
     private final BlockingQueue<QueueEnvelope> deadLetters = new LinkedBlockingQueue<>();
+    /** DLQ 적재를 끝내 못 한 메시지의 보관함. 운영자가 확인할 때까지 버리지 않는다. */
+    private final List<QueueEnvelope> parked = new CopyOnWriteArrayList<>();
     private final int maxReceiveCount;
 
     public InMemoryQueuePublisher(@Value("${reservation.queue.max-receive-count:3}") int maxReceiveCount) {
@@ -56,6 +60,25 @@ public class InMemoryQueuePublisher implements MessagePublisher {
         return deadLetters.take();
     }
 
+    /** DLQ 적재에 실패한 봉투를 DLQ 큐로 되돌린다(메시지 유실 방지). */
+    public void requeueDeadLetter(QueueEnvelope env) {
+        env.increaseRedriveCount();
+        deadLetters.add(env);
+        log.warn("DLQ 적재 재투입: reservationId={}, redriveCount={}",
+                env.message().reservationId(), env.redriveCount());
+    }
+
+    /** 재투입 한도를 넘긴 봉투를 보관함에 둔다(운영자 확인 대상). */
+    public void park(QueueEnvelope env) {
+        parked.add(env);
+        log.error("DLQ 적재 보류(수동 확인 필요): reservationId={}, eventType={}, redriveCount={}, traceId={}",
+                env.message().reservationId(), env.message().eventType(),
+                env.redriveCount(), env.message().traceId());
+    }
+
+    public List<QueueEnvelope> parked() { return List.copyOf(parked); }
+
     public int size() { return queue.size(); }
     public int deadLetterSize() { return deadLetters.size(); }
+    public int parkedSize() { return parked.size(); }
 }
