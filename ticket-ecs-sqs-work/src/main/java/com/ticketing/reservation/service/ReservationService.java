@@ -10,6 +10,7 @@ import com.ticketing.reservation.dto.ReservationAcceptResponse;
 import com.ticketing.reservation.dto.ReservationCreateRequest;
 import com.ticketing.reservation.dto.ReservationDetailResponse;
 import com.ticketing.reservation.repository.ReservationRepository;
+import com.ticketing.reservation.registration.StockRegistrationChecker;
 import com.ticketing.reservation.soldout.SoldOutChecker;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -22,11 +23,17 @@ public class ReservationService {
     private final ReservationRepository repository;
     private final MessagePublisher publisher;
     private final SoldOutChecker soldOutChecker;
+    private final StockRegistrationChecker stockRegistrationChecker;
 
     public ReservationAcceptResponse accept(String userId, ReservationCreateRequest req) {
         // 매진이면 PENDING 저장도 큐 발행도 하지 않고 바로 거절
         if (soldOutChecker.isSoldOut(req.ticketItemId())) {
             throw new BusinessException(ErrorCode.CONFLICT, "매진된 상품입니다.");
+        }
+
+        // 미등록 티켓도 저장·발행 없이 거절
+        if (!stockRegistrationChecker.isRegistered(req.ticketItemId())) {
+            throw new BusinessException(ErrorCode.STOCK_NOT_FOUND, "등록되지 않은 티켓입니다: " + req.ticketItemId());
         }
 
         String id = UUID.randomUUID().toString();

@@ -22,7 +22,7 @@ class ReservationServiceSoldOutTest {
 
     @Test
     void 매진이면_409_CONFLICT이고_큐에_발행하지_않는다() {
-        ReservationService service = new ReservationService(repository, queue, itemId -> true);
+        ReservationService service = new ReservationService(repository, queue, itemId -> true, itemId -> true);
 
         BusinessException e = assertThrows(BusinessException.class, () -> service.accept("U1", req));
 
@@ -32,7 +32,7 @@ class ReservationServiceSoldOutTest {
 
     @Test
     void 매진이_아니면_접수되고_큐에_발행된다() {
-        ReservationService service = new ReservationService(repository, queue, itemId -> false);
+        ReservationService service = new ReservationService(repository, queue, itemId -> false, itemId -> true);
 
         assertNotNull(service.accept("U1", req).reservationId());
         assertEquals(1, queue.size());
@@ -42,7 +42,7 @@ class ReservationServiceSoldOutTest {
     void 캐시_조회가_실패해도_예매를_막지_않는다() {
         StockCache cache = mock(StockCache.class);
         when(cache.isSoldOut(any())).thenThrow(new RuntimeException("redis down"));
-        ReservationService service = new ReservationService(repository, queue, new CacheSoldOutChecker(cache));
+        ReservationService service = new ReservationService(repository, queue, new CacheSoldOutChecker(cache), itemId -> true);
 
         assertNotNull(service.accept("U1", req).reservationId());
         assertEquals(1, queue.size());
