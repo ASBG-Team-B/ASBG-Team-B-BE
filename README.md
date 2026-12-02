@@ -1,16 +1,40 @@
-# ASBG_Final_Project_Team02
+# ASBG-Team-B-BE
 교내 동아리 티켓팅 시뮬레이터 + 트래픽 분석 AWS 기반 프로젝트
 
 [ ECS API · Worker 분리, SQS 예매 큐 및 DynamoDB·Redis 재고 처리 모듈 ]
 
-> **담당 파트:** ECS API / Worker 분리 및 SQS 예매 요청 큐 (`이수아`), DynamoDB 재고 차감·복구 및 Redis 잔여 재고 캐시 (`맹영아`)  
-> **작업 브랜치:** `각 이름에 맞게 생성`
+> **담당 파트:** ECS API / Worker 분리 및 SQS 예매 요청 큐 (`이수아`), DynamoDB 재고 차감·복구 및 Redis 잔여 재고 캐시 (`맹영아`)
 
 ---
 
-## 1. 아키텍처 개요
+## 🛠️ 기술 스택
 
-대규모 트래픽 집중 시 요청 접수(API)와 실제 예매·재고 처리(Worker)의 부하를 격리하기 위해 **Amazon SQS**로 비동기 처리 흐름을 분리하고, **DynamoDB**(샤딩된 재고·예매 상태·멱등 기록)와 **Redis(ElastiCache)**(잔여 재고 캐시 및 매진 플래그)를 결합한 구조입니다.
+| 구분 | 내용 |
+|---|---|
+| Language | Java 21 |
+| Framework | Spring Boot 4.1.3 |
+| Build | Gradle (Groovy) |
+| Database | PostgreSQL (AWS RDS) |
+| ORM | Spring Data JPA (Hibernate) |
+| 대기열 저장소 | Valkey (AWS ElastiCache, Redis 호환) - 도입 예정 |
+| 기타 | Lombok, Validation, Spring Boot Actuator |
+| 테스트 | JUnit, H2 (인메모리 DB, PostgreSQL 모드) |
+| 인프라 | AWS (Route 53, CloudFront, WAF, ALB, ECS, CloudWatch, Parameter Store) |
+
+---
+
+## 🚀 시작하기
+
+### 요구 사항
+- JDK 21
+- Gradle (`./gradlew`)
+- (선택) AWS CLI / 로컬 DynamoDB·Redis 또는 환경 변수 설정 — 기본값은 로컬(`memory` / `localhost`) 기준으로 동작합니다.
+
+### 1. 환경 변수 및 설정
+인프라 설정이나 `TICKETING_STORAGE` 등은 코드에 하드코딩하지 않고 `src/main/resources/application.properties` 및 환경 변수로 주입합니다. 로컬 개발 환경에서는 기본값(`memory` / `localhost`)이 유지되며, AWS/ECS 환경에서는 필요한 리소스·큐·테이블·엔드포인트 값을 환경 변수로 주입해 실행합니다.
+
+### 2. DynamoDB 테이블 구성 (AWS / CloudFormation)
+AWS 환경에서 DynamoDB 테이블을 구성할 때는 저장소의 `infra/dynamodb-tables.yaml` (DynamoDB 4개 테이블 CloudFormation 템플릿)을 기준으로 프로비저닝합니다.
 
 ```text
 [Client]
@@ -129,3 +153,34 @@ _팀 병합 충돌 방지와 역할 분리를 위해 아래 규칙을 따릅니�
 ○ 인프라 설정·TICKETING_STORAGE 하드코딩 금지, application.properties·환경 변수 주입
 
 ○ 로컬(memory/localhost) 기본값 유지, AWS/ECS는 환경 변수 주입
+
+---
+
+## 📋 협업 규칙
+
+### 1. 브랜치 규칙
+- 기본 브랜치는 `dev`, 배포용은 `main`
+- 형식: `타입/영역-내용` (소문자 + 하이픈 `-`, 대문자·언더바 금지)
+- 타입: `feat`, `fix`, `refactor`, `test`, `chore`, `docs`
+
+| 구분 | 예시 |
+|---|---|
+| ✅ 올바른 예 | `feat/stock-registration-check`, `feat/swagger-env`, `chore/repo-templates` |
+| ❌ 잘못된 예 | `feat/DTO_API` → `feat/dto-api` |
+
+### 2. 커밋 규칙
+- 형식: `타입: 내용`
+- 예시
+  - `feat: 재고 등록 API 추가`
+  - `fix: 만료 결제 시 재고 누락 수정`
+  - `refactor: 저장소 모드 설정 통일`
+  - `test: 재고 동시성 테스트 추가`
+  - `chore: Swagger 환경 변수 설정`
+
+### 3. 이슈 규칙
+- 제목 형식: `[타입/영역] 요약` (예: `[feat/stock] 재고 등록 API 추가`)
+- 타입별 이슈 템플릿(`bug.md` / `feature.md` / `refactor.md`)을 참조하여 작성합니다.
+
+### 4. PR 규칙
+- 제목 형식: `타입: 작업내용` (예: `feat: 재고 등록 API 추가`)
+- PR 템플릿을 참조하여 작성합니다.
