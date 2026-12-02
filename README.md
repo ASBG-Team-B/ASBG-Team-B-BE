@@ -10,16 +10,14 @@
 ## 🛠️ 기술 스택
 
 | 구분 | 내용 |
-|---|---|
-| Language | Java 21 |
-| Framework | Spring Boot 4.1.3 |
-| Build | Gradle (Groovy) |
-| Database | PostgreSQL (AWS RDS) |
-| ORM | Spring Data JPA (Hibernate) |
-| 대기열 저장소 | Valkey (AWS ElastiCache, Redis 호환) - 도입 예정 |
-| 기타 | Lombok, Validation, Spring Boot Actuator |
-| 테스트 | JUnit, H2 (인메모리 DB, PostgreSQL 모드) |
-| 인프라 | AWS (Route 53, CloudFront, WAF, ALB, ECS, CloudWatch, Parameter Store) |
+| Language | Java |
+| Framework | Spring Boot |
+| Build | Gradle |
+| Queue / Messaging | Amazon SQS, InMemory Queue |
+| Database / Cache | Amazon DynamoDB (`infra/dynamodb-tables.yaml`), Redis / ElastiCache (`StockCache`, `CacheSoldOutChecker`), InMemory 저장소 |
+| Container / Cloud | AWS ECS, CloudFormation, CloudWatch |
+| Load Test | k6 |
+| Test | JUnit |
 
 ---
 
