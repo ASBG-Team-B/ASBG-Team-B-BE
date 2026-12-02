@@ -10,6 +10,7 @@
 ## 🛠️ 기술 스택
 
 | 구분 | 내용 |
+|---|---|
 | Language | Java |
 | Framework | Spring Boot |
 | Build | Gradle |
