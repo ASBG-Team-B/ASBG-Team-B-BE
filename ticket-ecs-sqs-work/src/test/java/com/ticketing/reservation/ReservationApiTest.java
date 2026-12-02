@@ -30,7 +30,7 @@ class ReservationApiTest {
     InMemoryQueuePublisher queue = new InMemoryQueuePublisher(3);
 
     private MockMvc reservationMvc(MessagePublisher publisher, SoldOutChecker checker) {
-        ReservationService service = new ReservationService(repository, publisher, checker);
+        ReservationService service = new ReservationService(repository, publisher, checker, itemId -> true);
         return MockMvcBuilders.standaloneSetup(new ReservationQueueController(service))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
     }
