@@ -162,10 +162,6 @@ _팀 병합 충돌 방지와 역할 분리를 위해 아래 규칙을 따릅니�
 - 형식: `타입/영역-내용` (소문자 + 하이픈 `-`, 대문자·언더바 금지)
 - 타입: `feat`, `fix`, `refactor`, `test`, `chore`, `docs`
 
-| 구분 | 예시 |
-|---|---|
-| ✅ 올바른 예 | `feat/stock-registration-check`, `feat/swagger-env`, `chore/repo-templates` |
-| ❌ 잘못된 예 | `feat/DTO_API` → `feat/dto-api` |
 
 ### 2. 커밋 규칙
 - 형식: `타입: 내용`
