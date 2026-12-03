@@ -13,6 +13,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import com.ticketing.infra.dynamo.Attr;
 import com.ticketing.reservation.domain.ReservationStatus;
 import com.ticketing.stock.cache.StockCache;
+import com.ticketing.stock.metrics.StockMetrics;
 import com.ticketing.stock.restore.RestoreReason;
 import com.ticketing.stock.restore.RestoreResult;
 import com.ticketing.stock.restore.StockRestoreService;
@@ -121,7 +122,8 @@ class SoldOutDecisionRaceTest extends DynamoTestBase {
                         throw cause;
                     }
                 });
-        DynamoStockService service = new DynamoStockService(intercepting, inventory, reservations, cache, props);
+        DynamoStockService service = new DynamoStockService(intercepting, inventory, reservations, cache, props,
+                new StockMetrics());
         DeductResult result = service.deduct(rid, ticket, 1, paymentDeadline());
         assertThat(fired).as("재현용 복구가 실제로 끼어들었는지").isTrue();
         return result;

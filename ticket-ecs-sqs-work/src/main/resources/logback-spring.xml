@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  스프링 부트 기본 로그 설정을 그대로 쓰고, 재고 지표 로거(stock.metrics)만 따로 내보냅니다.
+  - 일반 로그: 기존과 같음 (base.xml)
+  - stock.metrics: 시각·레벨 같은 앞부분 없이 JSON 한 줄만 출력 → CloudWatch Logs Insights 가 필드를 자동 인식
+  끄려면 logging.level.stock.metrics=OFF (환경 변수 LOGGING_LEVEL_STOCK_METRICS=OFF)
+-->
+<configuration>
+    <include resource="org/springframework/boot/logging/logback/base.xml"/>
+
+    <appender name="STOCK_METRICS" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%msg%n</pattern>
+            <charset>UTF-8</charset>
+        </encoder>
+    </appender>
+
+    <logger name="stock.metrics" level="INFO" additivity="false">
+        <appender-ref ref="STOCK_METRICS"/>
+    </logger>
+</configuration>

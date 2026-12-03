@@ -10,6 +10,8 @@ import java.util.concurrent.ThreadLocalRandom;
 import org.springframework.stereotype.Service;
 
 import com.ticketing.stock.cache.StockCache;
+import com.ticketing.stock.metrics.StockMetricTrace;
+import com.ticketing.stock.metrics.StockMetrics;
 import com.ticketing.infra.dynamo.TicketingProperties;
 import com.ticketing.stock.RetryableStockException;
 import com.ticketing.infra.dynamo.Attr;
@@ -56,16 +58,36 @@ public class StockRestoreService {
     private final ReservationRepository reservations;
     private final StockCache cache;
     private final TicketingProperties props;
+    private final StockMetrics metrics;
 
     public StockRestoreService(DynamoDbClient dynamo, ReservationRepository reservations,
-                               StockCache cache, TicketingProperties props) {
+                               StockCache cache, TicketingProperties props, StockMetrics metrics) {
         this.dynamo = dynamo;
         this.reservations = reservations;
         this.cache = cache;
         this.props = props;
+        this.metrics = metrics;
     }
 
+    /**
+     * 재고를 복구합니다. 처리가 끝나면 결과·처리 시간·충돌 횟수를 지표 로그(JSON 한 줄)로 남깁니다.
+     */
     public RestoreResult restore(String reservationId, RestoreReason reason) {
+        StockMetricTrace trace = metrics.startRestore(reservationId, reason.name());
+        try {
+            RestoreResult result = doRestore(reservationId, reason, trace);
+            metrics.finish(trace, result.name());
+            return result;
+        } catch (RetryableStockException e) {
+            metrics.finish(trace, "RETRYABLE");
+            throw e;
+        } catch (RuntimeException e) {
+            metrics.finish(trace, "ERROR");
+            throw e;
+        }
+    }
+
+    private RestoreResult doRestore(String reservationId, RestoreReason reason, StockMetricTrace trace) {
         // 1) 차감 기록에서 "어느 샤드에서 몇 장 뺐는지" 확인
         GetItemResponse deduction = dynamo.getItem(b -> b.tableName(props.tables().stockDeductions())
                 .key(Map.of(Attr.RESERVATION_ID, AttributeValue.fromS(reservationId)))
@@ -79,12 +101,15 @@ public class StockRestoreService {
         }
         String ticketItemId = d.get(Attr.TICKET_ITEM_ID).s();
         int quantity = Integer.parseInt(d.get(Attr.QUANTITY).n());
+        trace.ticketItemId(ticketItemId);
+        trace.quantity(quantity);
         Map<String, Integer> allocations = new LinkedHashMap<>();
         d.get(Attr.ALLOCATIONS).m().forEach((shardPk, take) -> allocations.put(shardPk, Integer.parseInt(take.n())));
 
         // 2) 트랜잭션 (충돌이면 짧게 쉬고 재시도)
         int maxRetries = props.stock().maxConflictRetries();
         for (int attempt = 0; ; attempt++) {
+            trace.attempt();
             try {
                 dynamo.transactWriteItems(b -> b.transactItems(
                         buildItems(reservationId, reason, ticketItemId, allocations, quantity)));
@@ -94,6 +119,7 @@ public class StockRestoreService {
                 if (result != null) {
                     return result;
                 }
+                trace.conflict();
                 if (attempt >= maxRetries) {
                     throw new RetryableStockException(
                             "재고 복구 쓰기 충돌이 계속되어 나중에 다시 시도합니다. reservationId=" + reservationId, null);
