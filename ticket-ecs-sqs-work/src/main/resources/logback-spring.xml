@@ -15,7 +15,19 @@
         </encoder>
     </appender>
 
-    <logger name="stock.metrics" level="INFO" additivity="false">
+    <!--
+      지표 로그는 비동기로 씀: 재고 처리 스레드는 큐에 넣기만 하고 바로 돌아감.
+      콘솔(ECS 로그 드라이버) 쓰기가 느려져도 재고 차감·복구와 SQS 메시지 삭제가 기다리지 않게 하고,
+      큐가 가득 차면 기다리지 않고 지표 줄을 버림 (neverBlock). 평소에는 INFO 도 버리지 않음 (discardingThreshold=0)
+    -->
+    <appender name="STOCK_METRICS_ASYNC" class="ch.qos.logback.classic.AsyncAppender">
+        <queueSize>8192</queueSize>
+        <discardingThreshold>0</discardingThreshold>
+        <neverBlock>true</neverBlock>
         <appender-ref ref="STOCK_METRICS"/>
+    </appender>
+
+    <logger name="stock.metrics" level="INFO" additivity="false">
+        <appender-ref ref="STOCK_METRICS_ASYNC"/>
     </logger>
 </configuration>

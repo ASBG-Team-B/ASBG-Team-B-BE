@@ -36,11 +36,13 @@ const VUS = parseInt(__ENV.VUS || '200', 10);
 const POLL = (__ENV.POLL || 'true') === 'true';
 const TICKET_ID = __ENV.TICKET_ID || `K6-${Date.now()}`;
 
-// "30s", "2m", "1m30s" → 초. 요청을 재고보다 충분히 보내는 실행인지 판단하는 데 씀
+// k6 시간 형식 → 초. "30s", "1m30s", "1.5s", "1500ms" 등 (ms 를 m 보다 먼저 봐야 1500ms 가 1500분이 되지 않음)
+// 요청을 재고보다 충분히 보내는 실행인지 판단하는 데 씀
+const DURATION_UNITS = { h: 3600, m: 60, s: 1, ms: 0.001, us: 0.000001, 'µs': 0.000001 };
 function durationSeconds(d) {
   let total = 0;
-  for (const [, n, unit] of d.matchAll(/(\d+)(h|m|s)/g)) {
-    total += parseInt(n, 10) * (unit === 'h' ? 3600 : unit === 'm' ? 60 : 1);
+  for (const [, n, unit] of d.matchAll(/(\d+(?:\.\d+)?)(ms|us|µs|h|m|s)/g)) {
+    total += parseFloat(n) * DURATION_UNITS[unit];
   }
   return total;
 }
