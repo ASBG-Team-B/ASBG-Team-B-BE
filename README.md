@@ -64,6 +64,7 @@ src/main/java/com/ticketing/
  │    ├── response/ (ApiResponse)
  │    └── security/ (AdminGuard)
  ├── dlq/ (DlqController, DlqEvent, DlqEventRepository, DlqService, DlqStatus, InMemoryDlqEventRepository)
+ ├── health/ (HealthController)
  ├── infra/dynamo/ (Attr, DynamoDbConfig, TableDefinitions, TicketingProperties, Times)
  ├── messaging/ (EventType, InMemoryQueuePublisher, MessagePublisher, QueueEnvelope, ReservationMessage, SqsPublisher)
  ├── reservation/
