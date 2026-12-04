@@ -59,6 +59,7 @@ terraform apply -var enable_redis=false
 | `REDIS_HOST` | ElastiCache 기본 엔드포인트 (예: `xxx.cache.amazonaws.com`) | ✅ | |
 | `REDIS_PORT` | `6379` | | 기본값 6379 |
 | `DYNAMODB_ENDPOINT` | **비워 두기** | | 값이 있으면 그 주소(DynamoDB Local)로 접속. ECS에서는 넣지 않음 |
+| `TICKETING_METRICS_SERVICE` | API 서비스는 `api`, 워커 서비스는 `worker` | 권장 | 지표 로그의 `service` 필드. 비우면 HTTP 요청 안이면 `api`, 아니면 `worker`로 판단 |
 
 - 리전은 `ap-northeast-2`로 고정(`ticketing.aws.region`). 다른 리전이면 `TICKETING_AWS_REGION`으로 바꿀 수 있습니다.
 - 테이블 이름은 `TICKETING_TABLES_RESERVATIONS`, `TICKETING_TABLES_TICKETSTOCK`, `TICKETING_TABLES_STOCKDEDUCTIONS`, `TICKETING_TABLES_STOCKRESTORELOGS`로 덮어씁니다. 스프링은 환경 변수를 속성에 맞출 때 `-`를 빼고 비교하므로 `ticket-stock`은 `TICKETSTOCK`처럼 **붙여** 써야 합니다(`TICKET_STOCK`은 인식되지 않음).
@@ -67,7 +68,7 @@ terraform apply -var enable_redis=false
 
 ## 5. ECS 태스크 역할(IAM) 권한
 
-정책 파일: [`infra/iam-stock-policy.json`](../infra/iam-stock-policy.json) (`<ACCOUNT_ID>`만 계정 번호로 바꾸기)
+> **기준은 Terraform의 `stock_dynamodb_policy_arn`입니다** (Infra 레포 `modules/reservation/iam_stock.tf`). [`infra/iam-stock-policy.json`](../infra/iam-stock-policy.json)은 같은 권한을 보여 주는 참고용 파일입니다.
 
 | 권한 | 쓰는 곳 |
 | --- | --- |
@@ -91,29 +92,43 @@ terraform apply -var enable_redis=false
 
 ## 7. 지표 로그 (부하 테스트용)
 
-재고 차감·복구마다 `stock.metrics` 로거가 **JSON 한 줄**을 남깁니다(타임스탬프 등 앞부분 없이 JSON만). ECS 로그 드라이버(awslogs)로 CloudWatch Logs에 보내면 Logs Insights가 필드를 자동으로 인식합니다.
+재고 차감·복구마다 `stock.metrics` 로거가 **JSON 한 줄**을 남깁니다(타임스탬프 등 앞부분 없이 JSON만). ECS 로그 드라이버(awslogs)로 CloudWatch Logs에 보내면 Logs Insights가 필드를 자동으로 인식합니다. 형식은 로그/분석 파트(오소원 님)와 합의했습니다(2026-12-04).
 
 ```json
-{"metric":"stock_deduct","result":"CONFIRMED","ticketItemId":"T100","quantity":1,"shards":4,"path":"single","attempts":2,"retries":1,"conflicts":1,"shardMisses":0,"snapshotReads":0,"latencyMs":12,"reservationId":"…","requestId":"…"}
-{"metric":"stock_restore","result":"RESTORED","reason":"EXPIRED","ticketItemId":"T100","quantity":1,"attempts":1,"retries":0,"conflicts":0,"latencyMs":8,"reservationId":"…"}
+{"metric":"stock_deduct","ts":"2026-12-10T05:00:00.123Z","service":"worker","run_id":"r-20261210-1400","result":"CONFIRMED","ticket_item_id":"T100","quantity":1,"shards":4,"path":"single","attempts":2,"retries":1,"conflicts":1,"shard_misses":0,"snapshot_reads":0,"latency_ms":12,"reservation_id":"…"}
+{"metric":"stock_restore","ts":"2026-12-10T05:10:00.456Z","service":"api","run_id":"none","result":"RESTORED","reason":"EXPIRED","ticket_item_id":"T100","quantity":1,"attempts":1,"retries":0,"conflicts":0,"latency_ms":8,"reservation_id":"…","request_id":"…"}
 ```
 
-| 필드 | 뜻 |
-| --- | --- |
-| `result` | 차감: CONFIRMED / SOLD_OUT / ALREADY_PROCESSED / RESERVATION_NOT_FOUND / RETRYABLE / ERROR, 복구: RESTORED / ALREADY_RESTORED / NOT_RESTORABLE / NOTHING_TO_RESTORE / RETRYABLE / ERROR |
-| `path` | `single`(한 샤드에서 차감), `split`(여러 샤드에서 나눠 차감), `replan`(스냅샷으로 다시 계획해 한 샤드에서 차감), `none`(차감 안 함) |
-| `attempts` / `retries` | DynamoDB 트랜잭션을 보낸 횟수 / 그중 첫 시도를 뺀 횟수 |
-| `conflicts` | 다른 요청과 같은 아이템을 동시에 고쳐 취소된 횟수(TransactionConflict) → **핫 파티션 지표** |
-| `shardMisses` | 고른 샤드에 재고가 부족해 다른 샤드로 넘어간 횟수 |
-| `snapshotReads` | 모든 샤드를 스냅샷으로 다시 읽은 횟수 |
-| `latencyMs` | `deduct()`/`restore()` 한 번 처리 시간 |
+| 필드 | 자료형 | 뜻 |
+| --- | --- | --- |
+| `metric` | string | `stock_deduct`(차감) / `stock_restore`(복구) |
+| `ts` | string | 기록 시각, UTC 밀리초 3자리 고정 |
+| `service` | string | `api` / `worker` (Firehose로 옮기면 로그 그룹 정보가 사라져서 로그 안에 남김) |
+| `run_id` | string | k6 실행 회차 (`r-YYYYMMDD-HHMM`). 없으면 `none` |
+| `result` | string | 차감: CONFIRMED / SOLD_OUT / ALREADY_PROCESSED / RESERVATION_NOT_FOUND / RETRYABLE / ERROR, 복구: RESTORED / ALREADY_RESTORED / NOT_RESTORABLE / NOTHING_TO_RESTORE / RETRYABLE / ERROR |
+| `reason` | string | 복구 사유 (복구만) |
+| `ticket_item_id`, `quantity` | string, int | 차감한 티켓·수량 (차감 기록이 없는 복구에서는 없음) |
+| `shards` | int | 그 티켓의 샤드 수 (차감만) |
+| `path` | string | `single`(한 샤드), `split`(여러 샤드 나눠 차감), `replan`(스냅샷으로 다시 계획), `none`(차감 안 함) (차감만) |
+| `attempts` / `retries` | int | DynamoDB 트랜잭션을 보낸 횟수 / 그중 첫 시도를 뺀 횟수 |
+| `conflicts` | int | 다른 요청과 같은 아이템을 동시에 고쳐 취소된 횟수(TransactionConflict) → **핫 파티션 지표** |
+| `shard_misses` | int | 고른 샤드에 재고가 부족해 다른 샤드로 넘어간 횟수 (차감만) |
+| `snapshot_reads` | int | 모든 샤드를 스냅샷으로 다시 읽은 횟수 (차감만) |
+| `latency_ms` | int | `deduct()`/`restore()` 한 번 처리 시간 |
+| `reservation_id` | string | 예매 ID |
+| `request_id` | string | HTTP 요청 ID (HTTP API로 불렸을 때만) |
 
-Logs Insights 예시 (샤드 수별 비교):
+- 값이 없는 필드는 `null`로 찍지 않고 **생략**합니다.
+- **`run_id` 전달 방식** (합의): k6가 모든 요청에 `X-Run-Id` 헤더 → API가 읽어 MDC `runId`에 넣고, SQS 메시지 속성 `run_id`로 워커에 전달 → 워커도 MDC `runId`에 넣음. 재고 쪽은 MDC `runId`(`StockMetrics.RUN_ID_MDC_KEY`)만 읽습니다. (헤더·메시지 속성 처리는 API·워커 쪽)
+- **수집 범위** (합의): CloudWatch 구독 필터로 지표 줄만 Firehose에 보냄 → `{ $.metric = "stock_*" }`
+- 기록은 보조 정보라, 기록 중 어떤 예외가 나도 밖으로 던지지 않습니다. 재고 차감·복구 결과에는 영향이 없습니다.
+
+Logs Insights 예시 (회차·샤드 수별 비교):
 
 ```text
-fields @timestamp, result, shards, conflicts, latencyMs
-| filter metric = "stock_deduct"
-| stats count(*) as requests, sum(conflicts) as totalConflicts, avg(latencyMs) as avgMs, pct(latencyMs, 95) as p95Ms by shards, result
+fields @timestamp, result, shards, conflicts, latency_ms
+| filter metric = "stock_deduct" and run_id = "r-20261210-1400"
+| stats count(*) as requests, sum(conflicts) as total_conflicts, avg(latency_ms) as avg_ms, pct(latency_ms, 95) as p95_ms by shards, result
 ```
 
 - 끄려면 `LOGGING_LEVEL_STOCK_METRICS=OFF`
@@ -135,6 +150,7 @@ k6 run -e STOCK=100 -e SHARDS=8 -e RATE=200 -e DURATION=30s stock-load-test.js
 
 - 경로: k6 → `api.ticket.internal`(Route 53 내부 도메인) → WAF(k6 사설 IP는 요청 제한 예외) → Internal ALB(`/api/*`) → ECS
 - 로컬에서 돌릴 때는 `-e TARGET_URL=http://localhost:8080`
+- 실행마다 `run_id`(`r-YYYYMMDD-HHMM`, 한국 시간)를 만들어 모든 요청에 `X-Run-Id` 헤더로 붙입니다. 직접 정하려면 `-e RUN_ID=r-20261210-1400`. 지표 로그의 `run_id`로 회차별 집계에 씁니다.
 
 | 단계 | 하는 일 |
 | --- | --- |

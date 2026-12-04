@@ -20,6 +20,8 @@
 //   VUS       미리 띄워 둘 가상 사용자 수 (기본 200)
 //   POLL      true 면 접수 후 상태를 조회해 확정·매진을 셉니다 (기본 true)
 //   TICKET_ID 재고를 등록할 티켓 ID (기본: 실행마다 새로 만듦)
+//   RUN_ID    k6 실행 회차 ID (기본: 시작 시각으로 r-YYYYMMDD-HHMM, 한국 시간)
+//             모든 요청에 X-Run-Id 헤더로 붙임 → 앱 지표 로그의 run_id 로 남아 Athena에서 회차별로 집계 (로그/분석 파트와 합의)
 
 import http from 'k6/http';
 import { check, sleep } from 'k6';
@@ -35,6 +37,15 @@ const POLL = (__ENV.POLL || 'true') === 'true';
 const TICKET_ID = __ENV.TICKET_ID || `K6-${Date.now()}`;
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
+
+// r-YYYYMMDD-HHMM (한국 시간). setup()에서 한 번만 만들어 모든 VU가 같은 값을 씀
+// (init 코드는 VU마다 따로 실행돼서 여기서 만들면 VU마다 값이 달라질 수 있음)
+function newRunId() {
+  const kst = new Date(Date.now() + 9 * 60 * 60 * 1000);
+  const p = (n) => String(n).padStart(2, '0');
+  return `r-${kst.getUTCFullYear()}${p(kst.getUTCMonth() + 1)}${p(kst.getUTCDate())}`
+    + `-${p(kst.getUTCHours())}${p(kst.getUTCMinutes())}`;
+}
 
 // 접수 단계
 const accepted = new Counter('reservations_accepted');            // 202: 큐에 들어감
@@ -72,14 +83,15 @@ export const options = {
 http.setResponseCallback(http.expectedStatuses(200, 201, 202, 409));
 
 export function setup() {
+  const runId = __ENV.RUN_ID || newRunId();
   const res = http.post(`${BASE_URL}/api/admin/stocks`,
     JSON.stringify({ ticketItemId: TICKET_ID, totalQuantity: STOCK, shardCount: SHARDS }),
-    { headers: { ...JSON_HEADERS, 'X-User-Role': 'ADMIN' } });
+    { headers: { ...JSON_HEADERS, 'X-User-Role': 'ADMIN', 'X-Run-Id': runId } });
   if (!check(res, { '재고 등록 201': (r) => r.status === 201 })) {
     throw new Error(`재고 등록 실패: ${res.status} ${res.body}`);
   }
-  console.log(`재고 등록: ticket=${TICKET_ID} stock=${STOCK} shards=${SHARDS} rate=${RATE}/s duration=${DURATION}`);
-  return { ticketItemId: TICKET_ID };
+  console.log(`재고 등록: run_id=${runId} ticket=${TICKET_ID} stock=${STOCK} shards=${SHARDS} rate=${RATE}/s duration=${DURATION}`);
+  return { ticketItemId: TICKET_ID, runId };
 }
 
 export default function (data) {
@@ -87,7 +99,7 @@ export default function (data) {
   const startedAt = Date.now();
   const res = http.post(`${BASE_URL}/api/queue/reservations`,
     JSON.stringify({ ticketItemId: data.ticketItemId, quantity: 1 }),
-    { headers: { ...JSON_HEADERS, 'X-User-Id': userId }, tags: { name: 'accept' } });
+    { headers: { ...JSON_HEADERS, 'X-User-Id': userId, 'X-Run-Id': data.runId }, tags: { name: 'accept' } });
 
   if (res.status === 409) {
     rejectedSoldOut.add(1);
@@ -107,7 +119,7 @@ export default function (data) {
   for (let i = 0; i < 30; i++) {
     sleep(0.5);
     const s = http.get(`${BASE_URL}/api/queue/reservations/${reservationId}`,
-      { headers: { 'X-User-Id': userId }, tags: { name: 'status' } });
+      { headers: { 'X-User-Id': userId, 'X-Run-Id': data.runId }, tags: { name: 'status' } });
     if (s.status !== 200) {
       continue;
     }
@@ -133,7 +145,7 @@ export function teardown(data) {
   let remaining = -1;
   for (let i = 0; i < 20; i++) {
     const res = http.get(`${BASE_URL}/api/admin/stocks/${data.ticketItemId}`,
-      { headers: { 'X-User-Role': 'ADMIN' } });
+      { headers: { 'X-User-Role': 'ADMIN', 'X-Run-Id': data.runId } });
     if (res.status === 200) {
       remaining = res.json('data.remaining');
       if (remaining === 0) {
@@ -143,7 +155,7 @@ export function teardown(data) {
     sleep(1);
   }
   const sold = STOCK - remaining;
-  console.log(`결과: 재고 ${STOCK}장 중 ${sold}장 판매, 남은 재고 ${remaining}장 (샤드 ${SHARDS}개)`);
+  console.log(`결과(run_id=${data.runId}): 재고 ${STOCK}장 중 ${sold}장 판매, 남은 재고 ${remaining}장 (샤드 ${SHARDS}개)`);
   check(remaining, {
     '남은 재고가 음수가 아님 (초과 판매 없음)': (r) => r >= 0,
     '판매 수량이 재고를 넘지 않음': () => sold <= STOCK,
