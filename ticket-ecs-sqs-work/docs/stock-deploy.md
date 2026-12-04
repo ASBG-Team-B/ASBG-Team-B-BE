@@ -50,6 +50,10 @@ terraform apply -var enable_redis=false
 | 서브넷 | ECS 태스크와 같은 VPC의 프라이빗 서브넷 | |
 
 - Redis가 죽어도 예매는 계속됩니다(캐시 오류는 로그만 남기고 DynamoDB로 처리). 성능 비교를 위해 테스트 때만 켜면 됩니다.
+- **TLS·AUTH를 끈 것은 부하 테스트 전용 캐시를 위한 의도된 선택**입니다. 보호는 프라이빗 서브넷 + 보안 그룹(ECS 태스크에서만 6379)에 맡기고, 판매 판단은 DynamoDB가 하므로 캐시 값이 조작돼도 초과 판매는 생기지 않습니다(매진 플래그가 잘못 켜지면 빠른 거절이 생길 수 있음).
+- **운영으로 전환할 때는 반드시** 둘 다 켭니다.
+  1. ElastiCache 전송 중 암호화(TLS) 켜기 → 앱 환경 변수 `SPRING_DATA_REDIS_SSL_ENABLED=true`
+  2. AUTH 토큰을 Secrets Manager에 저장하고 ElastiCache에 설정 → ECS 태스크 정의의 `secrets`로 `SPRING_DATA_REDIS_PASSWORD` 주입 (태스크 실행 역할에 해당 시크릿 읽기 권한 추가)
 
 ## 4. ECS 태스크 환경 변수 (API·워커 공통)
 
