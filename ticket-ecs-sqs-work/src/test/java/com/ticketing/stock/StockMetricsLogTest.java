@@ -2,7 +2,11 @@ package com.ticketing.stock;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
+import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -11,13 +15,18 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
 
+import com.ticketing.stock.cache.StockCache;
 import com.ticketing.stock.metrics.StockMetrics;
 import com.ticketing.stock.restore.RestoreReason;
+import com.ticketing.stock.restore.RestoreResult;
 import com.ticketing.stock.restore.StockRestoreService;
 
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
+import software.amazon.awssdk.services.dynamodb.model.CancellationReason;
+import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException;
 
 /**
  * 재고 차감·복구 한 번마다 stock.metrics 로거로 JSON 한 줄이 남는지 확인합니다 (부하 테스트 지표용).
@@ -31,6 +40,10 @@ class StockMetricsLogTest extends DynamoTestBase {
     StockService stockService;
     @Autowired
     StockRestoreService restore;
+    @Autowired
+    StockCache cache;
+    @Autowired
+    StockMetrics metrics;
 
     private final ListAppender<ILoggingEvent> captured = new ListAppender<>();
     private Logger metricsLogger;
@@ -153,6 +166,84 @@ class StockMetricsLogTest extends DynamoTestBase {
         String line = linesFor(rid).stream().filter(l -> l.contains("stock_restore")).findFirst().orElseThrow();
         assertThat(line).contains("\"service\":\"api\"", "\"run_id\":\"r-20261210-1400\"",
                 "\"request_id\":\"req-123\"");
+    }
+
+    @Test
+    void 처리량_제한으로_취소되면_재시도는_하지만_충돌로_세지_않는다() {
+        String ticket = newTicketId();
+        inventory.initialize(ticket, 5, 1);
+        String rid = pending(ticket, 1);
+        // 샤드 1개: [0] 차감 기록 [1] 샤드 [2] 예매
+        DynamoStockService service = new DynamoStockService(
+                failFirstWrite("None", "ProvisionedThroughputExceeded", "None"),
+                inventory, reservations, cache, props, metrics);
+
+        assertThat(service.deduct(rid, ticket, 1, paymentDeadline())).isEqualTo(DeductResult.CONFIRMED);
+
+        assertThat(onlyLineFor(rid)).contains("\"attempts\":2", "\"retries\":1", "\"conflicts\":0");
+    }
+
+    @Test
+    void 실제_TransactionConflict로_취소되면_충돌로_센다() {
+        String ticket = newTicketId();
+        inventory.initialize(ticket, 5, 1);
+        String rid = pending(ticket, 1);
+        DynamoStockService service = new DynamoStockService(
+                failFirstWrite("None", "TransactionConflict", "None"),
+                inventory, reservations, cache, props, metrics);
+
+        assertThat(service.deduct(rid, ticket, 1, paymentDeadline())).isEqualTo(DeductResult.CONFIRMED);
+
+        assertThat(onlyLineFor(rid)).contains("\"attempts\":2", "\"retries\":1", "\"conflicts\":1");
+    }
+
+    @Test
+    void 복구도_처리량_제한은_충돌로_세지_않고_실제_충돌만_센다() {
+        String ticket = newTicketId();
+        inventory.initialize(ticket, 5, 1);
+        String throttled = pending(ticket, 1);
+        String conflicted = pending(ticket, 1);
+        stockService.deduct(throttled, ticket, 1, paymentDeadline());
+        stockService.deduct(conflicted, ticket, 1, paymentDeadline());
+        // 샤드 1개: [0] 예매 [1] 차감 기록 [2] 복구 이력 [3] 샤드
+        StockRestoreService throttledRestore = new StockRestoreService(
+                failFirstWrite("None", "None", "None", "ThrottlingError"), reservations, cache, props, metrics);
+        StockRestoreService conflictedRestore = new StockRestoreService(
+                failFirstWrite("None", "None", "None", "TransactionConflict"), reservations, cache, props, metrics);
+
+        assertThat(throttledRestore.restore(throttled, RestoreReason.PAYMENT_FAILED)).isEqualTo(RestoreResult.RESTORED);
+        assertThat(conflictedRestore.restore(conflicted, RestoreReason.PAYMENT_FAILED))
+                .isEqualTo(RestoreResult.RESTORED);
+
+        assertThat(restoreLineFor(throttled)).contains("\"attempts\":2", "\"conflicts\":0");
+        assertThat(restoreLineFor(conflicted)).contains("\"attempts\":2", "\"conflicts\":1");
+    }
+
+    /** 첫 transactWriteItems 만 주어진 취소 사유로 실패시키고, 나머지 호출은 진짜 DynamoDB Local 로 보내는 클라이언트 */
+    private DynamoDbClient failFirstWrite(String... reasonCodes) {
+        AtomicBoolean failed = new AtomicBoolean();
+        return (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] {DynamoDbClient.class},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("transactWriteItems") && failed.compareAndSet(false, true)) {
+                        throw TransactionCanceledException.builder()
+                                .message("테스트용 취소")
+                                .cancellationReasons(Arrays.stream(reasonCodes)
+                                        .map(code -> CancellationReason.builder().code(code).build())
+                                        .toList())
+                                .build();
+                    }
+                    try {
+                        return method.invoke(dynamo, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+    }
+
+    private String restoreLineFor(String reservationId) {
+        return linesFor(reservationId).stream().filter(l -> l.contains("stock_restore")).findFirst().orElseThrow();
     }
 
     private List<String> linesFor(String reservationId) {

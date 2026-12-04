@@ -16,6 +16,7 @@ import com.ticketing.infra.dynamo.TicketingProperties;
 import com.ticketing.stock.RetryableStockException;
 import com.ticketing.infra.dynamo.Attr;
 import com.ticketing.infra.dynamo.Times;
+import com.ticketing.infra.dynamo.TransactionCancellations;
 import com.ticketing.reservation.domain.Reservation;
 import com.ticketing.reservation.repository.ReservationRepository;
 import com.ticketing.reservation.domain.ReservationStatus;
@@ -119,7 +120,10 @@ public class StockRestoreService {
                 if (result != null) {
                     return result;
                 }
-                trace.conflict();
+                // 재시도는 처리량 제한 때도 하지만, 지표의 충돌 수는 실제 TransactionConflict 만 셈
+                if (TransactionCancellations.hasConflict(e)) {
+                    trace.conflict();
+                }
                 if (attempt >= maxRetries) {
                     throw new RetryableStockException(
                             "재고 복구 쓰기 충돌이 계속되어 나중에 다시 시도합니다. reservationId=" + reservationId, null);

@@ -36,6 +36,17 @@ const VUS = parseInt(__ENV.VUS || '200', 10);
 const POLL = (__ENV.POLL || 'true') === 'true';
 const TICKET_ID = __ENV.TICKET_ID || `K6-${Date.now()}`;
 
+// "30s", "2m", "1m30s" → 초. 요청을 재고보다 충분히 보내는 실행인지 판단하는 데 씀
+function durationSeconds(d) {
+  let total = 0;
+  for (const [, n, unit] of d.matchAll(/(\d+)(h|m|s)/g)) {
+    total += parseInt(n, 10) * (unit === 'h' ? 3600 : unit === 'm' ? 60 : 1);
+  }
+  return total;
+}
+// 보낼 요청 수가 재고 이상이면 "재고가 남김없이 정확히 다 팔렸는지"까지 검증 (아니면 초과 판매 여부만)
+const FULL_RUN = RATE * durationSeconds(DURATION) >= STOCK;
+
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
 // r-YYYYMMDD-HHMM (한국 시간). setup()에서 한 번만 만들어 모든 VU가 같은 값을 씀
@@ -74,6 +85,12 @@ export const options = {
     reservations_confirmed: [`count<=${STOCK}`],
     // 202·409 가 아닌 접수 응답(5xx, 404 등)은 0건이어야 함
     reservations_accept_errors: ['count<1'],
+    // 매진(SOLD_OUT)이 아닌 처리 실패나, 제한 시간 안에 처리되지 않은 예매도 0건이어야 함
+    // (모두 FAILED 로 끝나 confirmed=0 인 실행이 통과하지 않도록)
+    reservations_other_failed: ['count<1'],
+    reservations_still_pending: ['count<1'],
+    // teardown 의 재고 검증(초과 판매 없음, FULL_RUN 이면 재고 소진)이 하나라도 실패하면 실행 실패
+    'checks{verify:stock}': ['rate==1'],
     http_req_duration: ['p(95)<1000'],
   },
   // 202(접수)·409(매진 빠른 거절)·200(조회)은 정상 응답으로 봄
@@ -90,7 +107,14 @@ export function setup() {
   if (!check(res, { '재고 등록 201': (r) => r.status === 201 })) {
     throw new Error(`재고 등록 실패: ${res.status} ${res.body}`);
   }
+  // threshold 를 건 카운터는 0 으로 한 번 기록해 둠 (한 번도 안 쌓인 지표는 판정에서 빠질 수 있어서)
+  acceptErrors.add(0);
+  otherFailed.add(0);
+  stillPending.add(0);
   console.log(`재고 등록: run_id=${runId} ticket=${TICKET_ID} stock=${STOCK} shards=${SHARDS} rate=${RATE}/s duration=${DURATION}`);
+  console.log(POLL
+    ? '모드: POLL=true → 예매마다 처리 결과(확정·매진·실패)를 집계'
+    : '모드: POLL=false → 처리 결과는 집계하지 않음. 정합성은 teardown 재고 검증으로만 판단');
   return { ticketItemId: TICKET_ID, runId };
 }
 
@@ -142,7 +166,7 @@ export default function (data) {
 
 export function teardown(data) {
   // 큐에 남은 메시지가 처리될 시간을 조금 기다린 뒤 실제 잔여 재고 확인
-  let remaining = -1;
+  let remaining = null;
   for (let i = 0; i < 20; i++) {
     const res = http.get(`${BASE_URL}/api/admin/stocks/${data.ticketItemId}`,
       { headers: { 'X-User-Role': 'ADMIN', 'X-Run-Id': data.runId } });
@@ -154,10 +178,18 @@ export function teardown(data) {
     }
     sleep(1);
   }
-  const sold = STOCK - remaining;
-  console.log(`결과(run_id=${data.runId}): 재고 ${STOCK}장 중 ${sold}장 판매, 남은 재고 ${remaining}장 (샤드 ${SHARDS}개)`);
-  check(remaining, {
-    '남은 재고가 음수가 아님 (초과 판매 없음)': (r) => r >= 0,
-    '판매 수량이 재고를 넘지 않음': () => sold <= STOCK,
-  });
+  // 음수가 나오면 조회는 됐지만 초과 판매 → "조회 성공"은 통과, "초과 판매 없음"은 실패
+  const read = typeof remaining === 'number';
+  const sold = read ? STOCK - remaining : null;
+  console.log(`결과(run_id=${data.runId}): 재고 ${STOCK}장 중 ${read ? sold : '?'}장 판매, `
+    + `남은 재고 ${read ? remaining : '조회 실패'} (샤드 ${SHARDS}개, ${FULL_RUN ? '재고 소진까지 검증' : '초과 판매만 검증'})`);
+  // verify:stock 태그 → options.thresholds 의 checks{verify:stock} rate==1 로 실행 성공/실패에 연결
+  const checks = {
+    '잔여 재고 조회 성공': () => read,
+    '판매 수량이 재고를 넘지 않음 (초과 판매 없음)': () => read && sold <= STOCK,
+  };
+  if (FULL_RUN) {
+    checks['재고가 남김없이 판매됨 (정확히 재고 수만큼)'] = () => read && remaining === 0;
+  }
+  check(null, checks, { verify: 'stock' });
 }
