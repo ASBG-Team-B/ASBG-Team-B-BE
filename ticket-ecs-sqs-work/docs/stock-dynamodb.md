@@ -19,6 +19,15 @@ $env:TICKETING_STORAGE="dynamodb"; $env:DYNAMODB_ENDPOINT="http://localhost:8000
 
 ECS에서는 `TICKETING_STORAGE=dynamodb`, `REDIS_HOST=<ElastiCache 주소>`만 주면 되고, `DYNAMODB_ENDPOINT`는 비워 둡니다(태스크 역할로 실제 DynamoDB 접속).
 
+결제 기한 만료 스케줄러는 **워커 태스크에만** `TICKETING_EXPIRY_ENABLED=true`를 줍니다. API 태스크에는 주지 않습니다(기본 false).
+
+| 설정 | 기본값 | 뜻 |
+| --- | --- | --- |
+| `ticketing.expiry.enabled` (`TICKETING_EXPIRY_ENABLED`) | `false` | 켜기/끄기. `dynamodb` 모드일 때만 동작 |
+| `ticketing.expiry.interval` (`TICKETING_EXPIRY_INTERVAL`) | `PT1M` | 점검 주기 (이전 점검이 끝난 뒤 1분) |
+| `ticketing.expiry.initial-delay` | `PT30S` | 앱 시작 후 첫 점검까지 |
+| `ticketing.expiry.batch-size` | `100` | 한 번에 처리할 최대 건수. 남은 건은 다음 주기에 |
+
 ## 2. 테이블 (`infra/dynamodb-tables.yaml`, 아직 배포 안 함)
 
 | 테이블 | 키 | 역할 |
@@ -84,11 +93,10 @@ stockInventoryService.initialize("ITEM-1", 100, 4);
 // 등록된 티켓인지 (접수 API에서 등록 안 된 티켓 거절용. SoldOutChecker 와 같은 방식으로 연결할지 수아 님과 협의 중)
 boolean ok = stockInventoryService.isRegistered("ITEM-1");
 
-// 만료 스케줄러: 기한 지난 CONFIRMED 예매를 오래된 순으로 찾아서
-// POST /api/reservations/{id}/expire (X-User-Role: SERVICE) 를 부르거나 직접 복구
-for (String id : dynamoReservationRepository.findExpiredConfirmedIds(Instant.now(), 100)) {
-    stockRestoreService.restore(id, RestoreReason.EXPIRED); // 그사이 결제됐으면 조건에 걸려 복구 안 됨
-}
+// 만료 스케줄러 (ExpiryScheduler, 워커에서만 켜짐): 1분마다 아래를 자동으로 함
+//   기한 지난 CONFIRMED 예매를 오래된 순으로 최대 100건 찾아 restore(EXPIRED)
+//   그사이 결제됐으면 조건에 걸려 복구 안 됨 / 워커 여러 대가 같은 건을 잡아도 재고는 한 번만 복구
+expiryScheduler.runOnce(Instant.now()); // 테스트에서 직접 부를 때
 
 // 잔여 재고 조회 (Redis → 없으면 DynamoDB 합계, TTL 30초)
 long remaining = stockInventoryService.getRemaining("ITEM-1");
@@ -122,3 +130,6 @@ stockRestoreService.restore(reservationId, RestoreReason.EXPIRED); // PAYMENT_FA
 | `ReservationFlowDynamoTest` (1) | 접수 API → 큐 → 워커 → DynamoDB 전체 흐름 |
 | `StockAdminControllerTest` (10) | 재고 등록 API: 201·샤드 분배, 재등록 409(팔린 재고 유지), 미등록 조회 404, 잘못된 값·총 재고 누락 400, 관리자 아니면 403 |
 | `ExpiryIndexTest` (3) | 만료 GSI: 기한 지난 CONFIRMED만 찾음(결제·기한 전·PENDING 제외), 오래된 순·limit, 찾아서 복구하면 인덱스에서 빠짐 |
+| `ExpirySchedulerDynamoTest` (4) | 스케줄러: 기본값이면 꺼짐, 기한 지난 예매만 EXPIRED·재고 복구(기한 전·결제된 예매는 그대로), 다시 돌려도 이중 복구 없음, 워커 두 대가 동시에 돌아도 재고는 한 번만 복구 |
+| `ExpirySchedulerEnabledTest` (1) | `ticketing.expiry.enabled=true` 이면 스케줄러가 켜짐 |
+| `ExpirySchedulerTest` (4) | 한 건이 실패(충돌·오류)해도 나머지는 계속 처리하고 결과 집계, 찾기 단계가 실패해도 주기 실행이 멈추지 않음 |
