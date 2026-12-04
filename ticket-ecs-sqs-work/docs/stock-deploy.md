@@ -112,7 +112,7 @@ terraform apply -var enable_redis=false
 | `path` | string | `single`(한 샤드), `split`(여러 샤드 나눠 차감), `replan`(스냅샷으로 다시 계획), `none`(차감 안 함) (차감만) |
 | `attempts` / `retries` | int | DynamoDB 트랜잭션을 보낸 횟수 / 그중 첫 시도를 뺀 횟수 |
 | `conflicts` | int | 다른 요청과 같은 아이템을 동시에 고쳐 취소된 횟수(TransactionConflict) → **핫 파티션 지표** |
-| `shard_misses` | int | 고른 샤드에 재고가 부족해 다른 샤드로 넘어간 횟수 (차감만) |
+| `shard_misses` | int | 샤드 재고 부족 조건에 걸려 차감이 취소된 횟수 (차감만). 한 샤드씩 시도하다 넘어간 경우와, 스냅샷으로 세운 계획이 그사이 다른 요청에 밀린 경우를 모두 셉니다 |
 | `snapshot_reads` | int | 모든 샤드를 스냅샷으로 다시 읽은 횟수 (차감만) |
 | `latency_ms` | int | `deduct()`/`restore()` 한 번 처리 시간 |
 | `reservation_id` | string | 예매 ID |
@@ -151,6 +151,7 @@ k6 run -e STOCK=100 -e SHARDS=8 -e RATE=200 -e DURATION=30s stock-load-test.js
 - 경로: k6 → `api.ticket.internal`(Route 53 내부 도메인) → WAF(k6 사설 IP는 요청 제한 예외) → Internal ALB(`/api/*`) → ECS
 - 로컬에서 돌릴 때는 `-e TARGET_URL=http://localhost:8080`
 - 실행마다 `run_id`(`r-YYYYMMDD-HHMM`, 한국 시간)를 만들어 모든 요청에 `X-Run-Id` 헤더로 붙입니다. 직접 정하려면 `-e RUN_ID=r-20261210-1400`. 지표 로그의 `run_id`로 회차별 집계에 씁니다.
+- ⚠️ `run_id`는 **분 단위**라, 한 실행이 1분 안에 끝나고 같은 분에 다음 실행을 시작하면 두 회차의 `run_id`가 같아집니다. **실행 사이에 1분 이상 쉬거나**, 회차마다 `-e RUN_ID=...`로 다른 값을 주세요. (샤드 수를 바꿔 가며 돌릴 때는 `shards` 필드로도 구분됩니다)
 
 | 단계 | 하는 일 |
 | --- | --- |
