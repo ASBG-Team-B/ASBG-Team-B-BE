@@ -27,6 +27,7 @@ ECS에서는 `TICKETING_STORAGE=dynamodb`, `REDIS_HOST=<ElastiCache 주소>`만 
 | `ticketing.expiry.interval` (`TICKETING_EXPIRY_INTERVAL`) | `PT1M` | 점검 주기 (이전 점검이 끝난 뒤 1분) |
 | `ticketing.expiry.initial-delay` | `PT30S` | 앱 시작 후 첫 점검까지 |
 | `ticketing.expiry.batch-size` | `100` | 한 번에 처리할 최대 건수. 남은 건은 다음 주기에 |
+| `ticketing.expiry.failure-backoff` | `PT5M` | 데이터 문제 등으로 실패한 예매를 보류하는 시간. 계속 실패하는 건이 맨 앞을 막아 뒤의 예매가 처리되지 않는 일을 방지 (쓰기 충돌은 보류 없이 다음 주기에 재시도) |
 
 ## 2. 테이블 (`infra/dynamodb-tables.yaml`, 아직 배포 안 함)
 
@@ -132,4 +133,4 @@ stockRestoreService.restore(reservationId, RestoreReason.EXPIRED); // PAYMENT_FA
 | `ExpiryIndexTest` (3) | 만료 GSI: 기한 지난 CONFIRMED만 찾음(결제·기한 전·PENDING 제외), 오래된 순·limit, 찾아서 복구하면 인덱스에서 빠짐 |
 | `ExpirySchedulerDynamoTest` (4) | 스케줄러: 기본값이면 꺼짐, 기한 지난 예매만 EXPIRED·재고 복구(기한 전·결제된 예매는 그대로), 다시 돌려도 이중 복구 없음, 워커 두 대가 동시에 돌아도 재고는 한 번만 복구 |
 | `ExpirySchedulerEnabledTest` (1) | `ticketing.expiry.enabled=true` 이면 스케줄러가 켜짐 |
-| `ExpirySchedulerTest` (4) | 한 건이 실패(충돌·오류)해도 나머지는 계속 처리하고 결과 집계, 찾기 단계가 실패해도 주기 실행이 멈추지 않음 |
+| `ExpirySchedulerTest` (6) | 한 건이 실패(충돌·오류)해도 나머지는 계속 처리하고 결과 집계, 찾기 단계가 실패해도 주기 실행이 멈추지 않음, 계속 실패하는 예매가 배치를 채워도 다음 주기에 그 뒤 예매까지 처리(보류 5분 뒤 재시도), 쓰기 충돌은 보류 없이 바로 재시도 |
