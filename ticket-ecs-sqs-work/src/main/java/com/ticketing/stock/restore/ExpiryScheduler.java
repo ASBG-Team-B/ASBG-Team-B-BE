@@ -14,7 +14,9 @@ import com.ticketing.reservation.repository.DynamoReservationRepository;
 import com.ticketing.stock.RetryableStockException;
 
 /**
- * 결제 기한이 지난 CONFIRMED 예매를 주기적으로 찾아 만료시키고 재고를 돌려놓습니다 (설계안 A: 워커 앱 안 스케줄러).
+ * 결제 기한이 지난 CONFIRMED 예매를 주기적으로 찾아 만료시키고 재고를 돌려놓습니다 (워커 앱 안 스케줄러).
+ * 이벤트만으로는 "결제 기한이 지났다"는 신호가 생기지 않아 타이머가 필요하므로,
+ * 추가 AWS 리소스 없이 기존 만료 GSI 와 {@link StockRestoreService#restore} 를 재사용하는 방식으로 먼저 동작을 확보합니다.
  *
  * <ul>
  *   <li>찾기: {@link DynamoReservationRepository#findExpiredConfirmedIds} (GSI {@code status-expires_at-index}),
@@ -27,7 +29,8 @@ import com.ticketing.stock.RetryableStockException;
  * </ul>
  *
  * <p>켜고 끄기: {@code ticketing.expiry.enabled} (기본 false). ECS에서는 워커 태스크에서만 true, API 태스크는 false.
- * 나중에 실제 SQS 지연 메시지(설계안 C)가 붙으면, 이 스케줄러는 메시지 유실을 잡는 보조 점검으로 남깁니다.</p>
+ * 나중에 실제 SQS 가 연결되어 "CONFIRMED 시점에 10분 뒤 확인 메시지를 지연 발행"하는 방식이 붙으면,
+ * 이 스케줄러는 메시지 유실을 잡는 보조 점검으로 남깁니다.</p>
  */
 @Component
 @ExpiryEnabled
