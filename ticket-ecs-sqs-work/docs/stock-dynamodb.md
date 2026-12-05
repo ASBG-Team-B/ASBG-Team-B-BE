@@ -134,3 +134,7 @@ stockRestoreService.restore(reservationId, RestoreReason.EXPIRED); // PAYMENT_FA
 | `ExpirySchedulerDynamoTest` (4) | 스케줄러: 기본값이면 꺼짐, 기한 지난 예매만 EXPIRED·재고 복구(기한 전·결제된 예매는 그대로), 다시 돌려도 이중 복구 없음, 워커 두 대가 동시에 돌아도 재고는 한 번만 복구 |
 | `ExpirySchedulerEnabledTest` (1) | `ticketing.expiry.enabled=true` 이면 스케줄러가 켜짐 |
 | `ExpirySchedulerTest` (6) | 한 건이 실패(충돌·오류)해도 나머지는 계속 처리하고 결과 집계, 찾기 단계가 실패해도 주기 실행이 멈추지 않음, 계속 실패하는 예매가 배치를 채워도 다음 주기에 그 뒤 예매까지 처리(보류 5분 뒤 재시도), 쓰기 충돌은 보류 없이 바로 재시도 |
+| `ExpiredPaymentStockLeakDynamoTest` (1) | 결제 기한이 지난 예매에 결제를 시도해 409·EXPIRED가 된 뒤에도, 만료 복구를 부르면 재고가 돌아옴 (만료 결제 시 재고 누락 재발 방지) |
+| `RedisDownDynamoTest` (4) | Redis가 꺼져 있어도(연결되지 않는 포트) 접수 → CONFIRMED → 매진 FAILED(SOLD_OUT), 잔여 재고는 DynamoDB 합계로 조회, 재고 복구까지 정상 동작 |
+| `StockMetricsLogTest` (10) | 차감·복구마다 `stock.metrics` JSON 한 줄: 결과·샤드 수·처리 시간, 여러 샤드 나눠 차감, 매진·중복 메시지·복구 사유, HTTP 요청이면 `service=api`와 `run_id`, 처리량 제한 취소는 재시도하되 충돌로 세지 않고 실제 `TransactionConflict`만 충돌로 셈 |
+| `StockMetricsJsonTest` (6) | 지표 JSON 형식(snake_case, `ts`·`service`·`run_id`, 값 없는 필드 생략), 특수 문자 이스케이프, `run_id` 없으면 `none`, 기록에 실패해도 예외를 밖으로 던지지 않음 |
