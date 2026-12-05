@@ -2,19 +2,23 @@ package com.ticketing.worker;
 
 import com.ticketing.messaging.InMemoryQueuePublisher;
 import com.ticketing.messaging.QueueEnvelope;
+import com.ticketing.messaging.ReservationMessage;
 import com.ticketing.stock.RetryableStockException;
+import com.ticketing.stock.metrics.StockMetrics;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.stereotype.Component;
 
 @Component
 public class ReservationSqsWorker {
 
     private static final Logger log = LoggerFactory.getLogger(ReservationSqsWorker.class);
+    private static final String DEFAULT_RUN_ID = "none";
 
     private final InMemoryQueuePublisher queue;
     private final ReservationProcessor processor;
@@ -48,17 +52,25 @@ public class ReservationSqsWorker {
 
     /** 메시지 1건 처리: 정상 완료 시 삭제, 예외 시 삭제하지 않고 재전달/DLQ 판단 */
     void handle(QueueEnvelope env) {
+        ReservationMessage msg = env.message();
+        String runId = (msg != null && msg.runId() != null && !msg.runId().isBlank())
+                ? msg.runId()
+                : DEFAULT_RUN_ID;
+
+        MDC.put(StockMetrics.RUN_ID_MDC_KEY, runId);
         try {
-            processor.process(env.message());
+            processor.process(msg);
             queue.delete(env);
         } catch (RetryableStockException e) {
             log.warn("재시도 대상 예외로 메시지 릴리즈(삭제 안 함): reservationId={}, receiveCount={}, cause={}",
-                    env.message().reservationId(), env.receiveCount(), e.toString());
+                    msg.reservationId(), env.receiveCount(), e.toString());
             queue.release(env);
         } catch (Exception e) {
             log.warn("처리 실패(삭제 안 함): reservationId={}, receiveCount={}, cause={}",
-                    env.message().reservationId(), env.receiveCount(), e.toString());
+                    msg.reservationId(), env.receiveCount(), e.toString());
             queue.release(env);
+        } finally {
+            MDC.remove(StockMetrics.RUN_ID_MDC_KEY);
         }
     }
 
