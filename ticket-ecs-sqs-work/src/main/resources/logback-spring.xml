@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  스프링 부트 기본 로그 설정을 그대로 쓰고, 재고 지표 로거(stock.metrics)만 따로 내보냅니다.
+  - 일반 로그: 기존과 같음 (base.xml)
+  - stock.metrics: 시각·레벨 같은 앞부분 없이 JSON 한 줄만 출력 → CloudWatch Logs Insights 가 필드를 자동 인식
+  끄려면 logging.level.stock.metrics=OFF (환경 변수 LOGGING_LEVEL_STOCK_METRICS=OFF)
+-->
+<configuration>
+    <include resource="org/springframework/boot/logging/logback/base.xml"/>
+
+    <appender name="STOCK_METRICS" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%msg%n</pattern>
+            <charset>UTF-8</charset>
+        </encoder>
+    </appender>
+
+    <!--
+      지표 로그는 비동기로 씀: 재고 처리 스레드는 큐에 넣기만 하고 바로 돌아감.
+      콘솔(ECS 로그 드라이버) 쓰기가 느려져도 재고 차감·복구와 SQS 메시지 삭제가 기다리지 않게 하고,
+      큐가 가득 차면 기다리지 않고 지표 줄을 버림 (neverBlock). 평소에는 INFO 도 버리지 않음 (discardingThreshold=0)
+    -->
+    <appender name="STOCK_METRICS_ASYNC" class="ch.qos.logback.classic.AsyncAppender">
+        <queueSize>8192</queueSize>
+        <discardingThreshold>0</discardingThreshold>
+        <neverBlock>true</neverBlock>
+        <appender-ref ref="STOCK_METRICS"/>
+    </appender>
+
+    <logger name="stock.metrics" level="INFO" additivity="false">
+        <appender-ref ref="STOCK_METRICS_ASYNC"/>
+    </logger>
+</configuration>
