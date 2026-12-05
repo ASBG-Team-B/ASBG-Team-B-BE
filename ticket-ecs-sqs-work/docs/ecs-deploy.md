@@ -17,7 +17,7 @@ API와 워커는 **같은 이미지**를 쓰고 환경 변수로 구분합니다
 | `TICKETING_TABLES_RESERVATIONS` · `_TICKETSTOCK` · `_STOCKDEDUCTIONS` · `_STOCKRESTORELOGS` | Terraform 출력 `stock_container_environment` 그대로 | 인프라 PR 머지 후 |
 | `REDIS_HOST` · `REDIS_PORT` | `redis.ticket.internal` · `6379` | `enable_redis=true`일 때만 |
 | `DYNAMODB_ENDPOINT` | 넣지 않음 | 비우면 실제 AWS 사용 |
-| `AWS_REGION` | `ap-northeast-2` | ⬜ Fargate 자동 주입 여부 확인 |
+| `AWS_REGION` | 넣지 않음 | 앱이 `ticketing.aws.region=ap-northeast-2`로 정함 |
 | SQS 큐 URL | ⬜ 변수 이름 확정 필요 | 코드 연동 후 |
 | Swagger 관련 | ⬜ 확정 필요 | |
 
@@ -52,5 +52,5 @@ k6 `X-Run-Id` 헤더 → API(MDC `run_id`) → SQS 메시지 속성 `run_id` →
 - [ ] 재고 등록: 관리자 API(`/api/admin/stocks`, 임시 헤더 `X-User-Role: ADMIN`)
 - [ ] `X-Run-Id` 포함 예매 1건 → SQS 발행 → 워커 소비 → DynamoDB 저장·Redis 반영
 - [ ] 로그에 `run_id`, `service` 필드 확인 (CloudWatch Logs Insights)
-- [ ] 만료: 워커에서만 동작, 10분 뒤 `EXPIRED` 및 재고 복구 로그 확인
+- [ ] 만료: 워커에서만 동작(PR #28 머지 후), 결제 기한 후 10~12분 안에 `EXPIRED` 및 재고 복구 로그 확인 (첫 점검은 앱 시작 30초 후, 이후 1분 주기)
 - [ ] 테스트 후 `enable_redis=false` 또는 `terraform destroy`로 비용 정리
