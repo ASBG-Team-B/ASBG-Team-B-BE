@@ -17,9 +17,12 @@ import org.springframework.stereotype.Service;
 import com.ticketing.infra.dynamo.Attr;
 import com.ticketing.infra.dynamo.TicketingProperties;
 import com.ticketing.infra.dynamo.Times;
+import com.ticketing.infra.dynamo.TransactionCancellations;
 import com.ticketing.reservation.domain.ReservationStatus;
 import com.ticketing.reservation.repository.ReservationRepository;
 import com.ticketing.stock.cache.StockCache;
+import com.ticketing.stock.metrics.StockMetricTrace;
+import com.ticketing.stock.metrics.StockMetrics;
 
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
@@ -75,31 +78,56 @@ public class DynamoStockService implements StockService {
     private final ReservationRepository reservations;
     private final StockCache cache;
     private final TicketingProperties props;
+    private final StockMetrics metrics;
 
     public DynamoStockService(DynamoDbClient dynamo, StockInventoryService inventory,
-                              ReservationRepository reservations, StockCache cache, TicketingProperties props) {
+                              ReservationRepository reservations, StockCache cache, TicketingProperties props,
+                              StockMetrics metrics) {
         this.dynamo = dynamo;
         this.inventory = inventory;
         this.reservations = reservations;
         this.cache = cache;
         this.props = props;
+        this.metrics = metrics;
     }
 
+    /**
+     * 재고를 차감합니다. 처리가 끝나면 결과·처리 시간·샤드 충돌 횟수 등을 지표 로그(JSON 한 줄)로 남깁니다.
+     */
     @Override
     public DeductResult deduct(String reservationId, String ticketItemId, int quantity, Instant expiresAt) {
         if (quantity < 1) {
             throw new IllegalArgumentException("quantity는 1 이상이어야 합니다: " + quantity);
         }
+        StockMetricTrace trace = metrics.startDeduct(reservationId, ticketItemId, quantity);
+        try {
+            DeductResult result = doDeduct(reservationId, ticketItemId, quantity, expiresAt, trace);
+            metrics.finish(trace, result.name());
+            return result;
+        } catch (RetryableStockException e) {
+            metrics.finish(trace, "RETRYABLE");
+            throw e;
+        } catch (RuntimeException e) {
+            metrics.finish(trace, "ERROR");
+            throw e;
+        }
+    }
+
+    private DeductResult doDeduct(String reservationId, String ticketItemId, int quantity, Instant expiresAt,
+                                  StockMetricTrace trace) {
         int shardCount = inventory.shardCount(ticketItemId);
+        trace.shards(shardCount);
+        trace.path("none");
         int start = ThreadLocalRandom.current().nextInt(shardCount);
 
         // 1) 빠른 경로: 한 샤드에서 전량 차감
         for (int offset = 0; offset < shardCount; offset++) {
             int shardNo = (start + offset) % shardCount;
             Map<String, Integer> single = Map.of(Attr.shardPk(ticketItemId, shardNo), quantity);
-            Attempt attempt = tryWithRetry(reservationId, ticketItemId, quantity, single, expiresAt);
+            Attempt attempt = tryWithRetry(reservationId, ticketItemId, quantity, single, expiresAt, trace);
             switch (attempt) {
                 case SUCCESS -> {
+                    trace.path("single");
                     cache.decrement(ticketItemId, quantity);
                     return DeductResult.CONFIRMED;
                 }
@@ -119,13 +147,13 @@ public class DynamoStockService implements StockService {
         //    샤드를 하나씩 시도하는 사이에 다른 샤드로 재고가 복구됐을 수 있고(예: [0,1] 에서 A 실패 → A 복구 +1 → B 구매로 B 실패),
         //    한 샤드로는 부족해도 합계는 충분할 수 있으므로, 수량과 관계없이 스냅샷으로 다시 읽고 계획해 차감한다.
         //    계속 충돌하면 RetryableStockException 으로 메시지를 재전달시킨다.
-        DeductResult retried = deductAcrossShards(reservationId, ticketItemId, quantity, expiresAt);
+        DeductResult retried = deductAcrossShards(reservationId, ticketItemId, quantity, expiresAt, trace);
         if (retried != null) {
             return retried;
         }
 
         // 3) 스냅샷 합계가 요청 수량보다 적을 때만 매진 (스냅샷 시점 기준. 그 뒤에 커밋된 복구는 이 예매에 반영되지 않음)
-        return handleSoldOut(reservationId, ticketItemId);
+        return handleSoldOut(reservationId, ticketItemId, trace);
     }
 
     /**
@@ -135,16 +163,18 @@ public class DynamoStockService implements StockService {
      * @return 처리 결과, 또는 스냅샷 합계가 요청 수량보다 적으면 null (→ 매진 처리)
      */
     private DeductResult deductAcrossShards(String reservationId, String ticketItemId, int quantity,
-                                           Instant expiresAt) {
+                                           Instant expiresAt, StockMetricTrace trace) {
         int maxRetries = props.stock().maxConflictRetries();
         for (int attempt = 0; ; attempt++) {
+            trace.snapshotRead();
             Map<String, Integer> plan = planAllocation(inventory.readShardRemaining(ticketItemId), quantity);
             if (plan == null) {
                 return null; // 전체 합계도 부족
             }
-            Attempt result = tryOnce(reservationId, ticketItemId, quantity, plan, expiresAt);
+            Attempt result = tryOnce(reservationId, ticketItemId, quantity, plan, expiresAt, trace);
             switch (result) {
                 case SUCCESS -> {
+                    trace.path(plan.size() > 1 ? "split" : "replan");
                     cache.decrement(ticketItemId, quantity);
                     return DeductResult.CONFIRMED;
                 }
@@ -189,12 +219,13 @@ public class DynamoStockService implements StockService {
         return need == 0 ? plan : null;
     }
 
-    private DeductResult handleSoldOut(String reservationId, String ticketItemId) {
+    private DeductResult handleSoldOut(String reservationId, String ticketItemId, StockMetricTrace trace) {
         boolean changed = reservations.transitionStatus(reservationId, ReservationStatus.PENDING,
                 ReservationStatus.FAILED, null, FAIL_REASON_SOLD_OUT);
 
         // 예매의 SOLD_OUT 은 "요청 수량보다 적음"이지만, 캐시 매진 플래그는 "0장"일 때만 켬
         // (예: 1장 남았을 때 2장 요청은 SOLD_OUT 이어도, 1장 요청은 계속 받아야 하므로 플래그는 켜지 않음)
+        trace.snapshotRead();
         long remaining = inventory.sumRemainingFromDb(ticketItemId);
         cache.setRemaining(ticketItemId, remaining);
         if (remaining == 0) {
@@ -214,10 +245,10 @@ public class DynamoStockService implements StockService {
 
     /** TransactionConflict(다른 요청과 같은 아이템을 동시에 수정) 일 때만 짧게 쉬고 같은 계획으로 재시도 */
     private Attempt tryWithRetry(String reservationId, String ticketItemId, int quantity,
-                                 Map<String, Integer> allocations, Instant expiresAt) {
+                                 Map<String, Integer> allocations, Instant expiresAt, StockMetricTrace trace) {
         int maxRetries = props.stock().maxConflictRetries();
         for (int attempt = 0; ; attempt++) {
-            Attempt result = tryOnce(reservationId, ticketItemId, quantity, allocations, expiresAt);
+            Attempt result = tryOnce(reservationId, ticketItemId, quantity, allocations, expiresAt, trace);
             if (result != Attempt.CONTENDED) {
                 return result;
             }
@@ -230,13 +261,23 @@ public class DynamoStockService implements StockService {
     }
 
     private Attempt tryOnce(String reservationId, String ticketItemId, int quantity,
-                            Map<String, Integer> allocations, Instant expiresAt) {
+                            Map<String, Integer> allocations, Instant expiresAt, StockMetricTrace trace) {
+        trace.attempt();
         try {
             dynamo.transactWriteItems(b -> b.transactItems(
                     buildItems(reservationId, ticketItemId, quantity, allocations, expiresAt)));
             return Attempt.SUCCESS;
         } catch (TransactionCanceledException e) {
-            return classify(e, allocations.size());
+            Attempt result = classify(e, allocations.size());
+            if (result == Attempt.CONTENDED) {
+                // 재시도는 처리량 제한 때도 하지만, 지표의 충돌 수는 실제 TransactionConflict 만 셈
+                if (TransactionCancellations.hasConflict(e)) {
+                    trace.conflict();
+                }
+            } else if (result == Attempt.INSUFFICIENT) {
+                trace.shardMiss();
+            }
+            return result;
         }
     }
 
