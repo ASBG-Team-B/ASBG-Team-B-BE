@@ -15,6 +15,8 @@ public class InMemoryDlqEventRepository implements DlqEventRepository {
     private final Map<Long, DlqEvent> store = new HashMap<>();
     private final Map<String, Long> dedupIndex = new HashMap<>();
     private final Map<String, Long> retryEpochByReservation = new HashMap<>();
+    private final Map<Long, Long> eventEpochById = new HashMap<>();
+    private final Map<Long, Long> rollbackEpochById = new HashMap<>();
     private final AtomicLong sequence = new AtomicLong();
 
     private long currentEpoch(String reservationId) {
@@ -32,29 +34,61 @@ public class InMemoryDlqEventRepository implements DlqEventRepository {
         return (reservationId != null ? reservationId : "") + "#" + eventType;
     }
 
-    private String scopedDedupKey(String reservationId, ReservationMessage payload) {
-        return currentEpoch(reservationId) + ":" + baseKey(reservationId, payload);
+    private String scopedDedupKey(long epoch, String reservationId, ReservationMessage payload) {
+        return epoch + ":" + baseKey(reservationId, payload);
     }
 
-    private boolean isReusableInSameEpoch(DlqEvent event) {
-        return event != null && event.getStatus() != DlqStatus.REDRIVEN;
+    private boolean isEligibleForEpoch(DlqEvent event, long targetEpoch) {
+        if (event == null || event.getStatus() == DlqStatus.REDRIVEN) {
+            return false;
+        }
+        long id = event.getDlqId();
+        Long restoredEpoch = rollbackEpochById.get(id);
+        if (restoredEpoch != null) {
+            return restoredEpoch == targetEpoch;
+        }
+        Long createdEpoch = eventEpochById.get(id);
+        return createdEpoch != null && createdEpoch == targetEpoch;
+    }
+
+    private Optional<DlqEvent> resolveReusableEvent(long epoch, String reservationId, ReservationMessage payload) {
+        String key = scopedDedupKey(epoch, reservationId, payload);
+        Long existingId = dedupIndex.get(key);
+        if (existingId != null) {
+            DlqEvent existing = store.get(existingId);
+            if (isEligibleForEpoch(existing, epoch)) {
+                return Optional.of(existing);
+            }
+        }
+
+        // 롤백 복원으로 현재 epoch에 매핑된 기존 이벤트가 있는지 확인
+        for (Map.Entry<Long, Long> entry : rollbackEpochById.entrySet()) {
+            if (entry.getValue() != null && entry.getValue() == epoch) {
+                DlqEvent candidate = store.get(entry.getKey());
+                if (candidate != null
+                        && candidate.getStatus() != DlqStatus.REDRIVEN
+                        && baseKey(candidate.getReservationId(), candidate.getPayload()).equals(baseKey(reservationId, payload))) {
+                    return Optional.of(candidate);
+                }
+            }
+        }
+        return Optional.empty();
     }
 
     @Override
     public synchronized DlqEvent create(String reservationId, ReservationMessage payload,
                                         String errorCode, String errorReason, int retryCount) {
-        String key = scopedDedupKey(reservationId, payload);
-        Long existingId = dedupIndex.get(key);
-        if (existingId != null) {
-            DlqEvent existing = store.get(existingId);
-            if (isReusableInSameEpoch(existing)) {
-                return existing;
-            }
+        long epoch = currentEpoch(reservationId);
+        Optional<DlqEvent> reusable = resolveReusableEvent(epoch, reservationId, payload);
+        if (reusable.isPresent()) {
+            return reusable.get();
         }
+
         DlqEvent created = new DlqEvent(sequence.incrementAndGet(), reservationId, payload,
                 errorCode, errorReason, retryCount);
         store.put(created.getDlqId(), created);
-        dedupIndex.put(key, created.getDlqId());
+        eventEpochById.put(created.getDlqId(), epoch);
+        dedupIndex.putIfAbsent(scopedDedupKey(epoch, reservationId, payload), created.getDlqId());
         return created;
     }
 
@@ -65,12 +99,8 @@ public class InMemoryDlqEventRepository implements DlqEventRepository {
 
     @Override
     public synchronized Optional<DlqEvent> findExistingEvent(String reservationId, ReservationMessage payload) {
-        Long existingId = dedupIndex.get(scopedDedupKey(reservationId, payload));
-        if (existingId == null) {
-            return Optional.empty();
-        }
-        DlqEvent existing = store.get(existingId);
-        return isReusableInSameEpoch(existing) ? Optional.of(existing) : Optional.empty();
+        long epoch = currentEpoch(reservationId);
+        return resolveReusableEvent(epoch, reservationId, payload);
     }
 
     @Override
@@ -91,10 +121,14 @@ public class InMemoryDlqEventRepository implements DlqEventRepository {
         String reservationId = event.getReservationId();
         if (reservationId != null && !reservationId.isBlank()) {
             if (expected == DlqStatus.QUARANTINED && next == DlqStatus.REDRIVING) {
+                rollbackEpochById.remove(dlqId);
                 retryEpochByReservation.put(reservationId, currentEpoch(reservationId) + 1L);
             } else if (expected == DlqStatus.REDRIVING && next == DlqStatus.QUARANTINED) {
-                long prev = currentEpoch(reservationId);
-                retryEpochByReservation.put(reservationId, Math.max(0L, prev - 1L));
+                long epochAfterIncrement = currentEpoch(reservationId);
+                long previousEpoch = Math.max(0L, epochAfterIncrement - 1L);
+                rollbackEpochById.put(dlqId, previousEpoch);
+            } else if (next == DlqStatus.REDRIVEN) {
+                rollbackEpochById.remove(dlqId);
             }
         }
         return true;
