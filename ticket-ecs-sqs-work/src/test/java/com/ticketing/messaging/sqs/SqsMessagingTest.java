@@ -114,7 +114,7 @@ class SqsMessagingTest {
     void dlqConsumerDeletesPoisonMessageAndIngestsValidMessageWithReceiveCount() {
         SqsClient sqsClient = mock(SqsClient.class);
         DlqIngestService ingestService = mock(DlqIngestService.class);
-        SqsDeadLetterConsumer dlqConsumer = new SqsDeadLetterConsumer(sqsClient, jsonMapper, properties, ingestService);
+        SqsDeadLetterConsumer dlqConsumer = new SqsDeadLetterConsumer(sqsClient, jsonMapper, properties, ingestService, true);
 
         Message poison = Message.builder()
             .messageId("poison-1")

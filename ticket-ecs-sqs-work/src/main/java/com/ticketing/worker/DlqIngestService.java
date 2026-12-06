@@ -9,7 +9,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
-/** DLQ 메시지 1건을 dlq_events 에 격리하고, 처리 전(PENDING) 예매는 FAILED 로 전이한다. (인메모리·SQS 공용) */
+/** DLQ 메시지 1건을 dlq_events 에 격리하고, 처리 중(PENDING) 예약을 FAILED 로 전이한다. (인메모리·SQS 공용) */
 @Service
 public class DlqIngestService {
 
@@ -24,11 +24,10 @@ public class DlqIngestService {
         this.reservationRepository = reservationRepository;
     }
 
-    /** 1) 예매 전이를 먼저, 2) 격리 이벤트는 나중에. 재시도해도 이벤트가 중복되지 않는다. */
+    /** 1) 예약 전이 먼저, 2) 격리 이벤트는 재전달 시 중복 생성되지 않도록 기존 건을 우선 확인한다. */
     public DlqEvent ingest(QueueEnvelope env) {
         String reservationId = env.message().reservationId();
 
-        // 차감 전(PENDING)인 건만 FAILED. 이미 CONFIRMED 등이면 건드리지 않는다.
         boolean failed = reservationRepository.transitionStatus(
                 reservationId,
                 ReservationStatus.PENDING,
@@ -36,12 +35,13 @@ public class DlqIngestService {
                 null,
                 "WORKER_ERROR");
 
-        DlqEvent event = dlqRepository.create(
-                reservationId,
-                env.message(),
-                "MAX_RECEIVE_COUNT_EXCEEDED",
-                "수신 " + env.receiveCount() + "회 처리 실패",
-                env.receiveCount());
+        DlqEvent event = dlqRepository.findExistingEvent(reservationId, env.message())
+                .orElseGet(() -> dlqRepository.create(
+                        reservationId,
+                        env.message(),
+                        "MAX_RECEIVE_COUNT_EXCEEDED",
+                        "수신 " + env.receiveCount() + "회 처리 실패",
+                        env.receiveCount()));
 
         log.warn("DLQ 격리: dlqId={}, reservationId={}, reservationFailed={}, receiveCount={}",
                 event.getDlqId(), reservationId, failed, env.receiveCount());

@@ -28,6 +28,8 @@ import tools.jackson.databind.json.JsonMapper;
 public class SqsMessageConsumer {
 
     private static final Logger log = LoggerFactory.getLogger(SqsMessageConsumer.class);
+    private static final long INITIAL_BACKOFF_MILLIS = 1_000L;
+    private static final long MAX_BACKOFF_MILLIS = 10_000L;
     private static final String DEFAULT_RUN_ID = "none";
 
     private final SqsClient sqsClient;
@@ -63,16 +65,22 @@ public class SqsMessageConsumer {
             .messageSystemAttributeNames(List.of(MessageSystemAttributeName.APPROXIMATE_RECEIVE_COUNT))
             .build();
 
+        long backoffMillis = INITIAL_BACKOFF_MILLIS;
         while (running && !Thread.currentThread().isInterrupted()) {
             try {
                 for (Message sqsMessage : sqsClient.receiveMessage(request).messages()) {
                     handleMessage(sqsMessage);
                 }
+                backoffMillis = INITIAL_BACKOFF_MILLIS;
             } catch (Exception e) {
                 if (!running || Thread.currentThread().isInterrupted()) {
                     break;
                 }
-                log.warn("SQS 메인 큐 폴링 실패: cause={}", e.toString());
+                log.warn("SQS 메인 큐 폴링 실패({}ms 후 재시도): cause={}", backoffMillis, e.toString());
+                if (!sleepInterruptibly(backoffMillis)) {
+                    break;
+                }
+                backoffMillis = Math.min(backoffMillis * 2, MAX_BACKOFF_MILLIS);
             }
         }
     }
@@ -139,5 +147,15 @@ public class SqsMessageConsumer {
     public void stop() {
         running = false;
         executor.shutdownNow();
+    }
+
+    private boolean sleepInterruptibly(long millis) {
+        try {
+            Thread.sleep(millis);
+            return running && !Thread.currentThread().isInterrupted();
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 }
