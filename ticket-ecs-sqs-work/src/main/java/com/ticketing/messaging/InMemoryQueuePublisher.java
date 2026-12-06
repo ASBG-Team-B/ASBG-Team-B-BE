@@ -7,11 +7,13 @@ import java.util.concurrent.LinkedBlockingQueue;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.stereotype.Component;
 
 /** 로컬용 큐. SQS의 재전달(maxReceiveCount)과 DLQ 이동을 흉내낸다. */
 @Component
-public class InMemoryQueuePublisher implements MessagePublisher {
+@ConditionalOnExpression("'${ticketing.sqs.reservation-queue-url:}'.trim().isEmpty()")
+public class InMemoryQueuePublisher implements MessagePublisher, MessageConsumer, DeadLetterConsumer {
 
     private static final Logger log = LoggerFactory.getLogger(InMemoryQueuePublisher.class);
 

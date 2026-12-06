@@ -24,6 +24,7 @@ dependencies {
 	// 재고·예매 저장소(DynamoDB)와 잔여 재고 캐시(ElastiCache Redis)
 	implementation platform('software.amazon.awssdk:bom:2.29.6')
 	implementation 'software.amazon.awssdk:dynamodb'
+	implementation 'software.amazon.awssdk:sqs'
 	implementation 'org.springframework.boot:spring-boot-starter-data-redis'
 	testImplementation 'org.springframework.boot:spring-boot-starter-validation-test'
 	testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
@@ -49,13 +50,4 @@ tasks.named('test') {
 	useJUnitPlatform()
 	dependsOn 'copyNativeLibs'
 	systemProperty 'sqlite4java.library.path', layout.buildDirectory.dir('native-libs').get().asFile.absolutePath
-}
-
-// RDS/SQS 연동 전까지 임시 제외 (의존성 추가할 때 이 블록 삭제)
-sourceSets {
-    main {
-        java {
-            exclude '**/SqsPublisher.java'
-        }
-    }
 }
