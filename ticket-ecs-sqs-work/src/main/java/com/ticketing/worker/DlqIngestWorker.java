@@ -2,7 +2,7 @@ package com.ticketing.worker;
 
 import com.ticketing.dlq.DlqEvent;
 import com.ticketing.dlq.DlqEventRepository;
-import com.ticketing.messaging.InMemoryQueuePublisher;
+import com.ticketing.messaging.DeadLetterConsumer;
 import com.ticketing.messaging.QueueEnvelope;
 import com.ticketing.reservation.domain.ReservationStatus;
 import com.ticketing.reservation.repository.ReservationRepository;
@@ -13,6 +13,7 @@ import java.util.concurrent.Executors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.stereotype.Component;
 
 /**
@@ -20,6 +21,7 @@ import org.springframework.stereotype.Component;
 - 적재가 끝날 때까지 메시지를 버리지 않는다: 단기 재시도 → DLQ 큐 재투입 → 한도 초과 시 보관함.
  */
 @Component
+@ConditionalOnExpression("'${ticketing.sqs.reservation-queue-url:}'.trim().isEmpty()")
 public class DlqIngestWorker {
 
     private static final Logger log = LoggerFactory.getLogger(DlqIngestWorker.class);
@@ -27,9 +29,10 @@ public class DlqIngestWorker {
     static final int MAX_ATTEMPTS = 5;
     static final int MAX_REDRIVES = 3;
 
-    private final InMemoryQueuePublisher queue;
+    private final DeadLetterConsumer queue;
     private final DlqEventRepository dlqRepository;
     private final ReservationRepository reservationRepository;
+    private final DlqIngestService ingestService;
     private final long backoffMillis;
     private final long redriveDelayMillis;
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
@@ -40,17 +43,18 @@ public class DlqIngestWorker {
     private volatile boolean running = true;
 
     @Autowired
-    public DlqIngestWorker(InMemoryQueuePublisher queue, DlqEventRepository dlqRepository,
+    public DlqIngestWorker(DeadLetterConsumer queue, DlqEventRepository dlqRepository,
                            ReservationRepository reservationRepository) {
         this(queue, dlqRepository, reservationRepository, 200, 5_000);
     }
 
-    DlqIngestWorker(InMemoryQueuePublisher queue, DlqEventRepository dlqRepository,
+    DlqIngestWorker(DeadLetterConsumer queue, DlqEventRepository dlqRepository,
                     ReservationRepository reservationRepository,
                     long backoffMillis, long redriveDelayMillis) {
         this.queue = queue;
         this.dlqRepository = dlqRepository;
         this.reservationRepository = reservationRepository;
+        this.ingestService = new DlqIngestService(dlqRepository, reservationRepository);
         this.backoffMillis = backoffMillis;
         this.redriveDelayMillis = redriveDelayMillis;
     }
@@ -103,18 +107,7 @@ public class DlqIngestWorker {
 
     /** 1) 예매 전이를 먼저, 2) 격리 이벤트는 나중에. 재시도해도 이벤트가 중복되지 않는다. */
     void ingest(QueueEnvelope env) {
-        String reservationId = env.message().reservationId();
-
-        // 차감 전(PENDING)인 건만 FAILED. 이미 CONFIRMED 등이면 건드리지 않는다.
-        boolean failed = reservationRepository.transitionStatus(reservationId,
-                ReservationStatus.PENDING, ReservationStatus.FAILED, null, "WORKER_ERROR");
-
-        DlqEvent event = dlqRepository.create(reservationId, env.message(),
-                "MAX_RECEIVE_COUNT_EXCEEDED",
-                "수신 " + env.receiveCount() + "회 처리 실패", env.receiveCount());
-
-        log.warn("DLQ 격리: dlqId={}, reservationId={}, reservationFailed={}",
-                event.getDlqId(), reservationId, failed);
+        ingestService.ingest(env);
     }
 
     private boolean pause(long millis) {

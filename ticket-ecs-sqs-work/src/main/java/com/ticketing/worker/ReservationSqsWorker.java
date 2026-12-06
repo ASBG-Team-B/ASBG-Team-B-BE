@@ -1,6 +1,6 @@
 package com.ticketing.worker;
 
-import com.ticketing.messaging.InMemoryQueuePublisher;
+import com.ticketing.messaging.MessageConsumer;
 import com.ticketing.messaging.QueueEnvelope;
 import com.ticketing.messaging.ReservationMessage;
 import com.ticketing.stock.RetryableStockException;
@@ -12,15 +12,17 @@ import java.util.concurrent.Executors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.stereotype.Component;
 
 @Component
+@ConditionalOnExpression("'${ticketing.sqs.reservation-queue-url:}'.trim().isEmpty()")
 public class ReservationSqsWorker {
 
     private static final Logger log = LoggerFactory.getLogger(ReservationSqsWorker.class);
     private static final String DEFAULT_RUN_ID = "none";
 
-    private final InMemoryQueuePublisher queue;
+    private final MessageConsumer queue;
     private final ReservationProcessor processor;
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "reservation-sqs-worker");
@@ -29,7 +31,7 @@ public class ReservationSqsWorker {
     });
     private volatile boolean running = true;
 
-    public ReservationSqsWorker(InMemoryQueuePublisher queue, ReservationProcessor processor) {
+    public ReservationSqsWorker(MessageConsumer queue, ReservationProcessor processor) {
         this.queue = queue;
         this.processor = processor;
     }
