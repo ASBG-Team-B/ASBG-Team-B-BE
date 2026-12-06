@@ -15,6 +15,7 @@ import com.ticketing.reservation.soldout.SoldOutChecker;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.MDC;
+import com.ticketing.stock.metrics.StockMetrics;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -39,7 +40,7 @@ public class ReservationService {
         String id = UUID.randomUUID().toString();
         repository.insertIfAbsent(new Reservation(id, userId, req.ticketItemId(), req.quantity()));
         try {
-            publisher.publish(ReservationMessage.requested(id, userId, req, MDC.get("requestId")));
+            publisher.publish(ReservationMessage.requested(id, userId, req, MDC.get("requestId"), MDC.get(StockMetrics.RUN_ID_MDC_KEY)));
         } catch (Exception e) {
             repository.transitionStatus(id, ReservationStatus.PENDING, ReservationStatus.FAILED, null, "QUEUE_UNAVAILABLE");
             throw new BusinessException(ErrorCode.QUEUE_UNAVAILABLE, "예매 요청을 접수하지 못했습니다.");
