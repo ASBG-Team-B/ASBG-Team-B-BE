@@ -2,26 +2,26 @@ package com.ticketing.dlq;
 
 import com.ticketing.messaging.ReservationMessage;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import org.springframework.stereotype.Repository;
 
 @Repository
 public class InMemoryDlqEventRepository implements DlqEventRepository {
 
-    private final ConcurrentHashMap<Long, DlqEvent> store = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, Long> dedupIndex = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, AtomicLong> retryEpochByReservation = new ConcurrentHashMap<>();
+    private final Map<Long, DlqEvent> store = new HashMap<>();
+    private final Map<String, Long> dedupIndex = new HashMap<>();
+    private final Map<String, Long> retryEpochByReservation = new HashMap<>();
     private final AtomicLong sequence = new AtomicLong();
 
     private long currentEpoch(String reservationId) {
         if (reservationId == null || reservationId.isBlank()) {
             return 0L;
         }
-        AtomicLong epoch = retryEpochByReservation.get(reservationId);
-        return epoch == null ? 0L : epoch.get();
+        return retryEpochByReservation.getOrDefault(reservationId, 0L);
     }
 
     private String baseKey(String reservationId, ReservationMessage payload) {
@@ -36,52 +36,45 @@ public class InMemoryDlqEventRepository implements DlqEventRepository {
         return currentEpoch(reservationId) + ":" + baseKey(reservationId, payload);
     }
 
+    private boolean isReusableInSameEpoch(DlqEvent event) {
+        return event != null && event.getStatus() != DlqStatus.REDRIVEN;
+    }
+
     @Override
-    public DlqEvent create(String reservationId, ReservationMessage payload,
-                           String errorCode, String errorReason, int retryCount) {
+    public synchronized DlqEvent create(String reservationId, ReservationMessage payload,
+                                        String errorCode, String errorReason, int retryCount) {
         String key = scopedDedupKey(reservationId, payload);
         Long existingId = dedupIndex.get(key);
         if (existingId != null) {
             DlqEvent existing = store.get(existingId);
-            if (existing != null && existing.getStatus() == DlqStatus.QUARANTINED) {
+            if (isReusableInSameEpoch(existing)) {
                 return existing;
             }
         }
         DlqEvent created = new DlqEvent(sequence.incrementAndGet(), reservationId, payload,
                 errorCode, errorReason, retryCount);
         store.put(created.getDlqId(), created);
-        Long winnerId = dedupIndex.putIfAbsent(key, created.getDlqId());
-        if (winnerId != null && !winnerId.equals(created.getDlqId())) {
-            DlqEvent winner = store.get(winnerId);
-            if (winner != null && winner.getStatus() == DlqStatus.QUARANTINED) {
-                store.remove(created.getDlqId());
-                return winner;
-            }
-            dedupIndex.put(key, created.getDlqId());
-        }
+        dedupIndex.put(key, created.getDlqId());
         return created;
     }
 
     @Override
-    public Optional<DlqEvent> findById(long dlqId) {
+    public synchronized Optional<DlqEvent> findById(long dlqId) {
         return Optional.ofNullable(store.get(dlqId));
     }
 
     @Override
-    public Optional<DlqEvent> findExistingEvent(String reservationId, ReservationMessage payload) {
+    public synchronized Optional<DlqEvent> findExistingEvent(String reservationId, ReservationMessage payload) {
         Long existingId = dedupIndex.get(scopedDedupKey(reservationId, payload));
         if (existingId == null) {
             return Optional.empty();
         }
         DlqEvent existing = store.get(existingId);
-        if (existing == null || existing.getStatus() != DlqStatus.QUARANTINED) {
-            return Optional.empty();
-        }
-        return Optional.of(existing);
+        return isReusableInSameEpoch(existing) ? Optional.of(existing) : Optional.empty();
     }
 
     @Override
-    public List<DlqEvent> findByStatus(DlqStatus status) {
+    public synchronized List<DlqEvent> findByStatus(DlqStatus status) {
         return store.values().stream()
                 .filter(e -> e.getStatus() == status)
                 .sorted(Comparator.comparingLong(DlqEvent::getDlqId))
@@ -89,20 +82,21 @@ public class InMemoryDlqEventRepository implements DlqEventRepository {
     }
 
     @Override
-    public boolean transition(long dlqId, DlqStatus expected, DlqStatus next, String handledBy) {
-        boolean[] changed = {false};
-        String[] resIdHolder = {null};
-        store.computeIfPresent(dlqId, (k, v) -> {
-            if (v.getStatus() == expected) {
-                v.changeTo(next, handledBy);
-                changed[0] = true;
-                resIdHolder[0] = v.getReservationId();
-            }
-            return v;
-        });
-        if (changed[0] && expected == DlqStatus.QUARANTINED && next == DlqStatus.REDRIVING && resIdHolder[0] != null) {
-            retryEpochByReservation.computeIfAbsent(resIdHolder[0], k -> new AtomicLong()).incrementAndGet();
+    public synchronized boolean transition(long dlqId, DlqStatus expected, DlqStatus next, String handledBy) {
+        DlqEvent event = store.get(dlqId);
+        if (event == null || event.getStatus() != expected) {
+            return false;
         }
-        return changed[0];
+        event.changeTo(next, handledBy);
+        String reservationId = event.getReservationId();
+        if (reservationId != null && !reservationId.isBlank()) {
+            if (expected == DlqStatus.QUARANTINED && next == DlqStatus.REDRIVING) {
+                retryEpochByReservation.put(reservationId, currentEpoch(reservationId) + 1L);
+            } else if (expected == DlqStatus.REDRIVING && next == DlqStatus.QUARANTINED) {
+                long prev = currentEpoch(reservationId);
+                retryEpochByReservation.put(reservationId, Math.max(0L, prev - 1L));
+            }
+        }
+        return true;
     }
 }
