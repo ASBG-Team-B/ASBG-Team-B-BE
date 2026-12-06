@@ -13,9 +13,18 @@ public class InMemoryDlqEventRepository implements DlqEventRepository {
 
     private final ConcurrentHashMap<Long, DlqEvent> store = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> dedupIndex = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, AtomicLong> retryEpochByReservation = new ConcurrentHashMap<>();
     private final AtomicLong sequence = new AtomicLong();
 
-    private String dedupKey(String reservationId, ReservationMessage payload) {
+    private long currentEpoch(String reservationId) {
+        if (reservationId == null || reservationId.isBlank()) {
+            return 0L;
+        }
+        AtomicLong epoch = retryEpochByReservation.get(reservationId);
+        return epoch == null ? 0L : epoch.get();
+    }
+
+    private String baseKey(String reservationId, ReservationMessage payload) {
         if (payload != null && payload.idempotencyKey() != null && !payload.idempotencyKey().isBlank()) {
             return payload.idempotencyKey();
         }
@@ -23,14 +32,18 @@ public class InMemoryDlqEventRepository implements DlqEventRepository {
         return (reservationId != null ? reservationId : "") + "#" + eventType;
     }
 
+    private String scopedDedupKey(String reservationId, ReservationMessage payload) {
+        return currentEpoch(reservationId) + ":" + baseKey(reservationId, payload);
+    }
+
     @Override
     public DlqEvent create(String reservationId, ReservationMessage payload,
                            String errorCode, String errorReason, int retryCount) {
-        String key = dedupKey(reservationId, payload);
+        String key = scopedDedupKey(reservationId, payload);
         Long existingId = dedupIndex.get(key);
         if (existingId != null) {
             DlqEvent existing = store.get(existingId);
-            if (existing != null) {
+            if (existing != null && existing.getStatus() == DlqStatus.QUARANTINED) {
                 return existing;
             }
         }
@@ -40,7 +53,7 @@ public class InMemoryDlqEventRepository implements DlqEventRepository {
         Long winnerId = dedupIndex.putIfAbsent(key, created.getDlqId());
         if (winnerId != null && !winnerId.equals(created.getDlqId())) {
             DlqEvent winner = store.get(winnerId);
-            if (winner != null) {
+            if (winner != null && winner.getStatus() == DlqStatus.QUARANTINED) {
                 store.remove(created.getDlqId());
                 return winner;
             }
@@ -56,8 +69,15 @@ public class InMemoryDlqEventRepository implements DlqEventRepository {
 
     @Override
     public Optional<DlqEvent> findExistingEvent(String reservationId, ReservationMessage payload) {
-        Long existingId = dedupIndex.get(dedupKey(reservationId, payload));
-        return existingId == null ? Optional.empty() : Optional.ofNullable(store.get(existingId));
+        Long existingId = dedupIndex.get(scopedDedupKey(reservationId, payload));
+        if (existingId == null) {
+            return Optional.empty();
+        }
+        DlqEvent existing = store.get(existingId);
+        if (existing == null || existing.getStatus() != DlqStatus.QUARANTINED) {
+            return Optional.empty();
+        }
+        return Optional.of(existing);
     }
 
     @Override
@@ -71,13 +91,18 @@ public class InMemoryDlqEventRepository implements DlqEventRepository {
     @Override
     public boolean transition(long dlqId, DlqStatus expected, DlqStatus next, String handledBy) {
         boolean[] changed = {false};
+        String[] resIdHolder = {null};
         store.computeIfPresent(dlqId, (k, v) -> {
             if (v.getStatus() == expected) {
                 v.changeTo(next, handledBy);
                 changed[0] = true;
+                resIdHolder[0] = v.getReservationId();
             }
             return v;
         });
+        if (changed[0] && expected == DlqStatus.QUARANTINED && next == DlqStatus.REDRIVING && resIdHolder[0] != null) {
+            retryEpochByReservation.computeIfAbsent(resIdHolder[0], k -> new AtomicLong()).incrementAndGet();
+        }
         return changed[0];
     }
 }
