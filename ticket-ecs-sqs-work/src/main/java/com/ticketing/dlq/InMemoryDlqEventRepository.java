@@ -16,7 +16,7 @@ public class InMemoryDlqEventRepository implements DlqEventRepository {
     private final Map<String, Long> dedupIndex = new HashMap<>();
     private final Map<String, Long> retryEpochByReservation = new HashMap<>();
     private final Map<Long, Long> eventEpochById = new HashMap<>();
-    private final Map<Long, Long> rollbackEpochById = new HashMap<>();
+    private final Map<String, Long> rolledBackEventByEpochKey = new HashMap<>();
     private final AtomicLong sequence = new AtomicLong();
 
     private long currentEpoch(String reservationId) {
@@ -34,44 +34,37 @@ public class InMemoryDlqEventRepository implements DlqEventRepository {
         return (reservationId != null ? reservationId : "") + "#" + eventType;
     }
 
-    private String scopedDedupKey(long epoch, String reservationId, ReservationMessage payload) {
+    private String scopedKey(long epoch, String reservationId, ReservationMessage payload) {
         return epoch + ":" + baseKey(reservationId, payload);
     }
 
-    private boolean isEligibleForEpoch(DlqEvent event, long targetEpoch) {
+    private boolean isReusableEvent(DlqEvent event, long epoch) {
         if (event == null || event.getStatus() == DlqStatus.REDRIVEN) {
             return false;
         }
-        long id = event.getDlqId();
-        Long restoredEpoch = rollbackEpochById.get(id);
-        if (restoredEpoch != null) {
-            return restoredEpoch == targetEpoch;
-        }
-        Long createdEpoch = eventEpochById.get(id);
-        return createdEpoch != null && createdEpoch == targetEpoch;
+        Long createdEpoch = eventEpochById.get(event.getDlqId());
+        return createdEpoch != null && createdEpoch == epoch;
     }
 
     private Optional<DlqEvent> resolveReusableEvent(long epoch, String reservationId, ReservationMessage payload) {
-        String key = scopedDedupKey(epoch, reservationId, payload);
-        Long existingId = dedupIndex.get(key);
-        if (existingId != null) {
-            DlqEvent existing = store.get(existingId);
-            if (isEligibleForEpoch(existing, epoch)) {
+        String key = scopedKey(epoch, reservationId, payload);
+
+        Long rolledBackId = rolledBackEventByEpochKey.get(key);
+        if (rolledBackId != null) {
+            DlqEvent rolledBack = store.get(rolledBackId);
+            if (rolledBack != null && rolledBack.getStatus() != DlqStatus.REDRIVEN) {
+                return Optional.of(rolledBack);
+            }
+        }
+
+        Long indexedId = dedupIndex.get(key);
+        if (indexedId != null) {
+            DlqEvent existing = store.get(indexedId);
+            if (isReusableEvent(existing, epoch)) {
                 return Optional.of(existing);
             }
         }
 
-        // 롤백 복원으로 현재 epoch에 매핑된 기존 이벤트가 있는지 확인
-        for (Map.Entry<Long, Long> entry : rollbackEpochById.entrySet()) {
-            if (entry.getValue() != null && entry.getValue() == epoch) {
-                DlqEvent candidate = store.get(entry.getKey());
-                if (candidate != null
-                        && candidate.getStatus() != DlqStatus.REDRIVEN
-                        && baseKey(candidate.getReservationId(), candidate.getPayload()).equals(baseKey(reservationId, payload))) {
-                    return Optional.of(candidate);
-                }
-            }
-        }
         return Optional.empty();
     }
 
@@ -88,7 +81,7 @@ public class InMemoryDlqEventRepository implements DlqEventRepository {
                 errorCode, errorReason, retryCount);
         store.put(created.getDlqId(), created);
         eventEpochById.put(created.getDlqId(), epoch);
-        dedupIndex.putIfAbsent(scopedDedupKey(epoch, reservationId, payload), created.getDlqId());
+        dedupIndex.put(scopedKey(epoch, reservationId, payload), created.getDlqId());
         return created;
     }
 
@@ -120,15 +113,15 @@ public class InMemoryDlqEventRepository implements DlqEventRepository {
         event.changeTo(next, handledBy);
         String reservationId = event.getReservationId();
         if (reservationId != null && !reservationId.isBlank()) {
+            long epoch = currentEpoch(reservationId);
+            String key = scopedKey(epoch, reservationId, event.getPayload());
             if (expected == DlqStatus.QUARANTINED && next == DlqStatus.REDRIVING) {
-                rollbackEpochById.remove(dlqId);
-                retryEpochByReservation.put(reservationId, currentEpoch(reservationId) + 1L);
+                rolledBackEventByEpochKey.remove(key);
+                retryEpochByReservation.put(reservationId, epoch + 1L);
             } else if (expected == DlqStatus.REDRIVING && next == DlqStatus.QUARANTINED) {
-                long epochAfterIncrement = currentEpoch(reservationId);
-                long previousEpoch = Math.max(0L, epochAfterIncrement - 1L);
-                rollbackEpochById.put(dlqId, previousEpoch);
+                rolledBackEventByEpochKey.put(key, dlqId);
             } else if (next == DlqStatus.REDRIVEN) {
-                rollbackEpochById.remove(dlqId);
+                rolledBackEventByEpochKey.remove(key);
             }
         }
         return true;
