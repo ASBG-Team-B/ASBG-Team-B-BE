@@ -1,13 +1,14 @@
 # ECS 배포 가이드
 
-> `feat/sqs-integration`(#36) 및 `feat/ecs-services`(#4) 기준으로 정리한 배포·검증 가이드입니다. ⬜ 표시는 아직 확정되지 않았거나 배포·검증 시점 확인이 필요한 항목입니다.
+> `feat/sqs-integration`(#36) 및 `feat/ecs-services`(#4) 기준으로 정리한 배포·검증 가이드입니다.
 > DynamoDB·Redis 환경 변수의 자세한 설명은 `stock-deploy.md`를 참고합니다.
 
 ## 1. 구성
-API와 워커는 **같은 이미지**를 쓰고 환경 변수로 구분합니다.
-- API: Internal ALB(80) → ECS(8080), 헬스체크 `GET /health`
-- 워커: ALB 없이 SQS에서 메시지를 받아 처리
-- `TICKETING_SQS_RESERVATION_QUEUE_URL`이 있으면 실제 SQS를 쓰고, 비어 있으면 인메모리 큐(로컬)로 동작합니다. 워커의 SQS 소비는 `TICKETING_WORKER_ENABLED=true`인 태스크에서만 켜집니다.
+API와 워커는 **같은 이미지(`container_image`)**를 쓰고 환경 변수와 태스크 구성으로 구분합니다.
+- **API:** Internal ALB(80) → ECS(8080), 헬스체크 `GET /health`
+- **워커:** ALB 없이 SQS에서 메시지를 받아 처리하며, `TICKETING_WORKER_ENABLED=true`인 태스크에서만 SQS 소비가 활성화됩니다.
+- `TICKETING_SQS_RESERVATION_QUEUE_URL`이 있으면 실제 SQS를 쓰고, 비어 있으면 인메모리 큐(로컬)로 동작합니다.
+- 워커 배치 수신은 `ecs.tf`가 워커에 `"10"` 주입(앱 기본값 `1`)하며, 부하/샤드 테스트 시에는 `worker_desired_count = 3` 등으로 병렬 워커를 띄워 검증합니다.
 
 ## 2. 환경 변수
 
@@ -15,17 +16,19 @@ API와 워커는 **같은 이미지**를 쓰고 환경 변수로 구분합니다
 | 이름 | 값 | 비고 |
 |---|---|---|
 | `TICKETING_STORAGE` | `dynamodb` | |
-| `TICKETING_TABLES_RESERVATIONS` · `_TICKETSTOCK` · `_STOCKDEDUCTIONS` · `_STOCKRESTORELOGS` | Terraform 출력 `stock_container_environment` 그대로 | 인프라 반영 후 |
+| `TICKETING_AWS_REGION` | `data.aws_region.current.name` (`stock_container_env`에서 주입, API·워커 공통) | 앱 기본값은 `ap-northeast-2`. 배포 리전에 맞춰 자동 주입됨. provider 상향 후 `.region`으로 변경 예정 |
+| `TICKETING_TABLES_RESERVATIONS` · `_TICKETSTOCK` · `_STOCKDEDUCTIONS` · `_STOCKRESTORELOGS` | Terraform 출력 `stock_container_environment` 기준 | 인프라 반영 후 실제 키 이름·값 대조 |
 | `TICKETING_SQS_RESERVATION_QUEUE_URL` | SQS 메인 큐 URL | #36 기준 |
 | `REDIS_HOST` · `REDIS_PORT` | `redis.ticket.internal` · `6379` | `enable_redis=true`일 때만 (`create_redis_dns_record=false`일 때는 노드 주소 사용) |
-| `DYNAMODB_ENDPOINT` | 넣지 않음 | 비우면 실제 AWS 사용 |
-| `AWS_REGION` | 넣지 않음 | 앱이 `ticketing.aws.region=ap-northeast-2`로 정함 |
+| `DYNAMODB_ENDPOINT` | 넣지 않음 | 비우면 실제 AWS DynamoDB 사용 |
+| `AWS_REGION` | 별도 수동 지정 불필요 | 앱 기본값 `ap-northeast-2` 및 `TICKETING_AWS_REGION` 기준 동작 |
 | Swagger 관련 | 별도 환경 변수 없음 | `application.properties` 기준 별도 환경 변수 없음 |
 
 ### 서비스별
 | 이름 | API | 워커 |
 |---|---|---|
 | `TICKETING_METRICS_SERVICE` | `api` | `worker` |
+| `TICKETING_SQS_MAX_NUMBER_OF_MESSAGES` | 넣지 않음 | `"10"` (`ecs.tf`가 워커에 주입, 앱 기본값 `1`) |
 | `TICKETING_EXPIRY_ENABLED` | 넣지 않음(기본 꺼짐) | `true` |
 | `TICKETING_WORKER_ENABLED` | 넣지 않음(기본 꺼짐) | `true` |
 | `TICKETING_SQS_RESERVATION_DLQ_URL` | 넣지 않음 | SQS DLQ URL |
@@ -52,11 +55,12 @@ k6 `X-Run-Id` 헤더 → API(MDC `runId`) → SQS 메시지 속성 `run_id` → 
 
 ## 7. 검증 체크리스트
 - [ ] `./gradlew bootJar` 후 고정 태그로 Docker 이미지 빌드 및 ECR push (`linux/amd64`)
-- [ ] `enable_nat_gateway=true`(필요 시 `enable_redis=true`) 및 `container_image` 반영 후 `terraform apply` 완료 (`network`, `entry`, `reservation`)
+- [ ] `enable_nat_gateway=true`(필요 시 `enable_redis=true`), `container_image`, `worker_desired_count=3`(필요 시) 반영 후 `terraform apply` 완료 (`network`, `entry`, `reservation`)
 - [ ] API·워커 태스크 `RUNNING`, ALB 헬스체크 통과
 - [ ] 재고 등록: 관리자 API(`/api/admin/stocks`, 임시 헤더 `X-User-Role: ADMIN`)
 - [ ] `X-Run-Id` 포함 예매 1건 → SQS 발행 → 워커 소비 → DynamoDB 저장·Redis 반영
 - [ ] 로그에 `run_id`, `service` 필드 확인 (CloudWatch Logs Insights)
-- [ ] 실패·DLQ 이동 확인: 실패 케이스 발생 시 재시도 후 DLQ 메시지 적재 여부 확인
-- [ ] 만료: 워커에서만 동작(PR #28 머지 후), 결제 기한 후 10~12분 안에 `EXPIRED` 및 재고 복구 로그 확인 (첫 점검은 앱 시작 30초 후, 이후 1분 주기)
-- [ ] 테스트 종료 후 서비스 축소(`0`) 또는 `terraform destroy` 및 `enable_nat_gateway=false`·`enable_redis=false`로 비용 정리
+- [ ] 실패·DLQ 이동 확인: 실패 케이스 발생 시 가시성 타임아웃(60초) 및 `maxReceiveCount=3` 재시도 후 DLQ 메시지 적재 여부 확인
+- [ ] 만료: 워커에서만 동작(PR #28 머지 후), 스케줄러는 시작 30초 후 첫 실행 및 이후 1분 주기로 돌며 설정된 결제 만료 기한 경과 건이 `EXPIRED` 처리 및 재고 복구되는지 확인
+- [ ] 테스트 완전 종료 시: `terraform destroy`로 리소스 정리
+- [ ] (선택) 리소스를 유지한 채 비용만 줄일 때: 서비스 축소(`0`) 및 `enable_nat_gateway=false`·`enable_redis=false`로 `terraform apply`
