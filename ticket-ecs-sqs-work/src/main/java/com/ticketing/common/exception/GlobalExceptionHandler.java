@@ -1,9 +1,11 @@
 package com.ticketing.common.exception;
 
 import com.ticketing.common.response.ApiResponse;
+import com.ticketing.stock.RetryableStockException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -18,6 +20,15 @@ public class GlobalExceptionHandler {
     ResponseEntity<ApiResponse<Void>> biz(BusinessException e) {
         return ResponseEntity.status(e.errorCode().httpStatus())
             .body(ApiResponse.fail(e.errorCode(), e.getMessage()));
+    }
+
+    @ExceptionHandler(RetryableStockException.class)
+    ResponseEntity<ApiResponse<Void>> retryableStock(RetryableStockException e) {
+        log.warn("Retryable stock exception -> 503 [requestId={}]", MDC.get("requestId"), e);
+        ErrorCode code = ErrorCode.STOCK_UNAVAILABLE;
+        return ResponseEntity.status(code.httpStatus())
+            .header(HttpHeaders.RETRY_AFTER, "1")
+            .body(ApiResponse.fail(code, "일시적인 재고 처리 충돌이 발생했습니다. 잠시 후 다시 시도해 주세요."));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
