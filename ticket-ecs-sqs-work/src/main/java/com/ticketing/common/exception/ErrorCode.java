@@ -10,7 +10,8 @@ public enum ErrorCode {
     CONFLICT(409),
     INTERNAL_ERROR(500),
     RESTORE_FAILED(502),
-    QUEUE_UNAVAILABLE(503);
+    QUEUE_UNAVAILABLE(503),
+    STOCK_UNAVAILABLE(503);
 
     private final int httpStatus;
 
