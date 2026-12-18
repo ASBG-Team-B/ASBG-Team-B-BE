@@ -1,6 +1,7 @@
 package com.ticketing.stock;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -15,6 +16,9 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
 
+import com.ticketing.common.exception.BusinessException;
+import com.ticketing.stock.admin.StockAdminController;
+import com.ticketing.stock.admin.StockRegisterRequest;
 import com.ticketing.stock.cache.StockCache;
 import com.ticketing.stock.metrics.StockMetrics;
 import com.ticketing.stock.restore.RestoreReason;
@@ -44,6 +48,8 @@ class StockMetricsLogTest extends DynamoTestBase {
     StockCache cache;
     @Autowired
     StockMetrics metrics;
+    @Autowired
+    StockAdminController admin;
 
     private final ListAppender<ILoggingEvent> captured = new ListAppender<>();
     private Logger metricsLogger;
@@ -217,6 +223,25 @@ class StockMetricsLogTest extends DynamoTestBase {
 
         assertThat(restoreLineFor(throttled)).contains("\"attempts\":2", "\"conflicts\":0");
         assertThat(restoreLineFor(conflicted)).contains("\"attempts\":2", "\"conflicts\":1");
+    }
+
+    @Test
+    void 재고를_등록하면_총_재고와_샤드_수가_stock_register로_남고_재등록_실패는_남지_않는다() {
+        String ticket = newTicketId();
+
+        admin.register("ADMIN", new StockRegisterRequest(ticket, 2000, 4));
+        assertThatThrownBy(() -> admin.register("ADMIN", new StockRegisterRequest(ticket, 10, 1)))
+                .isInstanceOf(BusinessException.class); // 409
+
+        List<String> lines = captured.list.stream()
+                .map(ILoggingEvent::getFormattedMessage)
+                .filter(m -> m.contains("\"metric\":\"stock_register\"") && m.contains("\"" + ticket + "\""))
+                .toList();
+        assertThat(lines).hasSize(1);
+        assertThat(lines.get(0)).startsWith("{\"metric\":\"stock_register\",\"ts\":\"")
+                .contains("\"result\":\"REGISTERED\"", "\"ticket_item_id\":\"" + ticket + "\"",
+                        "\"quantity\":2000", "\"shards\":4", "\"latency_ms\":")
+                .doesNotContain("reservation_id", "shard_misses");
     }
 
     /** 첫 transactWriteItems 만 주어진 취소 사유로 실패시키고, 나머지 호출은 진짜 DynamoDB Local 로 보내는 클라이언트 */

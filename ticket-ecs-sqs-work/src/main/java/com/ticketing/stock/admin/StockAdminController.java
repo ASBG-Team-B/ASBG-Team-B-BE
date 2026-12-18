@@ -19,6 +19,8 @@ import com.ticketing.infra.dynamo.TicketingProperties;
 import com.ticketing.stock.StockAlreadyRegisteredException;
 import com.ticketing.stock.StockInfo;
 import com.ticketing.stock.StockInventoryService;
+import com.ticketing.stock.metrics.StockMetricTrace;
+import com.ticketing.stock.metrics.StockMetrics;
 
 import jakarta.validation.Valid;
 
@@ -41,9 +43,11 @@ import jakarta.validation.Valid;
 public class StockAdminController {
 
     private final StockInventoryService inventory;
+    private final StockMetrics metrics;
 
-    public StockAdminController(StockInventoryService inventory) {
+    public StockAdminController(StockInventoryService inventory, StockMetrics metrics) {
         this.inventory = inventory;
+        this.metrics = metrics;
     }
 
     @PostMapping
@@ -52,11 +56,14 @@ public class StockAdminController {
             @Valid @RequestBody StockRegisterRequest req) {
         AdminGuard.requireAdmin(role);
         StockInfo registered;
+        StockMetricTrace trace = metrics.startRegister(req.ticketItemId(), req.totalQuantity(), req.shardCountOrDefault());
         try {
             registered = inventory.initialize(req.ticketItemId(), req.totalQuantity(), req.shardCountOrDefault());
         } catch (StockAlreadyRegisteredException e) {
             throw new BusinessException(ErrorCode.CONFLICT, e.getMessage());
         }
+        // 대시보드가 순판매량을 총 재고와 비교할 수 있게 등록 정보를 지표 로그로 남김 (성공한 등록만)
+        metrics.finish(trace, "REGISTERED");
         // 등록 트랜잭션이 끝난 뒤 DynamoDB 를 다시 읽지 않고 응답을 만듦.
         // 다시 읽다가 실패하면 "등록은 됐는데 500" 이 되고, 재시도는 409 가 되어 결과를 알 수 없게 되므로.
         // 방금 등록했으니 잔여 재고 = 총 재고
@@ -75,6 +82,7 @@ public class StockAdminController {
     private StockResponse load(String ticketItemId) {
         StockInfo info = inventory.find(ticketItemId).orElseThrow(() ->
                 new BusinessException(ErrorCode.STOCK_NOT_FOUND, "재고가 등록되지 않은 티켓입니다: " + ticketItemId));
-        return StockResponse.of(info, inventory.sumRemainingFromDb(ticketItemId));
+        // 판매 중에도 조회가 실패하지 않도록 스냅샷(트랜잭션) 대신 일반 강한 일관 읽기로 합산 (표시용)
+        return StockResponse.of(info, inventory.sumRemainingForDisplay(ticketItemId));
     }
 }

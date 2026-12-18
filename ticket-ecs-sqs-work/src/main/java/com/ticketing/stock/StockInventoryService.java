@@ -173,6 +173,36 @@ public class StockInventoryService {
     }
 
     /**
+     * 관리자 화면 표시용 잔여 재고 합계. 샤드마다 강한 일관 읽기(GetItem, ConsistentRead)로 읽어 더합니다.
+     * (BatchGetItem 은 ECS 태스크 역할 IAM 정책에 없어서, 이미 허용된 GetItem 을 샤드 수만큼 호출합니다.
+     *  관리자 전용·저빈도 API 라 호출 수는 문제가 되지 않습니다.)
+     *
+     * <p>{@link #sumRemainingFromDb}의 스냅샷 읽기(TransactGetItems)는 진행 중인 차감 트랜잭션과 겹치면 충돌로 취소되어,
+     * 판매가 몰리는 동안에는 재시도를 다 쓰고 {@link RetryableStockException}(API 503)이 날 수 있습니다
+     * (12/13 팀 부하 테스트에서 관리자 조회가 3번 실패). 일반 읽기는 트랜잭션과 충돌하지 않고 마지막으로 커밋된 값을 돌려줍니다.</p>
+     *
+     * <p>대신 샤드마다 읽는 시점이 조금씩 달라, 판매 중에는 합계가 한순간의 정확한 값이 아닐 수 있습니다.
+     * 판매가 끝나면(쓰기가 멈추면) 정확한 값입니다. 화면 표시용이라 이 오차를 허용하고,
+     * 매진 판단처럼 결과가 되돌릴 수 없는 곳은 계속 스냅샷 읽기를 씁니다.</p>
+     */
+    public long sumRemainingForDisplay(String ticketItemId) {
+        int shards = shardCount(ticketItemId);
+        long sum = 0;
+        for (int i = 0; i < shards; i++) {
+            String pk = Attr.shardPk(ticketItemId, i);
+            GetItemResponse res = dynamo.getItem(b -> b.tableName(table)
+                    .key(Map.of(Attr.PK, s(pk)))
+                    .consistentRead(true)
+                    .projectionExpression("#r")
+                    .expressionAttributeNames(Map.of("#r", Attr.REMAINING)));
+            if (res.hasItem()) {
+                sum += Long.parseLong(res.item().get(Attr.REMAINING).n());
+            }
+        }
+        return sum;
+    }
+
+    /**
      * 샤드별 잔여 재고. 키는 샤드 pk(예: T100#3).
      * 여러 샤드에서 나눠 차감할 계획을 세울 때와 합계(매진 판단, 캐시 채우기)를 구할 때 씁니다.
      *
