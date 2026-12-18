@@ -27,7 +27,13 @@ public record TicketingProperties(String storage, Aws aws, Tables tables, Stock 
     /**
      * @param maxConflictRetries 같은 아이템에서 TransactionConflict 가 났을 때 재시도 횟수
      * @param cacheTtlSeconds    Redis 잔여 재고 키의 TTL(초)
+     * @param cacheEnabled       Redis 캐시 사용 여부. Redis 를 끈 배포(Infra enable_redis = false)에서는 false 로 두어
+     *                           없는 Redis 에 접속을 시도하지 않게 함. 값이 없으면 켜짐
      */
-    public record Stock(int maxConflictRetries, int cacheTtlSeconds) {
+    public record Stock(int maxConflictRetries, int cacheTtlSeconds, Boolean cacheEnabled) {
+
+        public boolean cacheEnabledOrDefault() {
+            return cacheEnabled == null || cacheEnabled;
+        }
     }
 }

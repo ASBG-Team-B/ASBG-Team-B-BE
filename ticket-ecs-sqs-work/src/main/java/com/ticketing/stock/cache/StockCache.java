@@ -24,6 +24,10 @@ import com.ticketing.infra.dynamo.TicketingProperties;
  *
  * 원칙: 캐시는 "보여주기"와 "빠른 거절"에만 씁니다. 판매 가능 여부는 항상 DynamoDB 조건부 쓰기가 판단합니다.
  * 그래서 Redis가 죽어도 예매는 계속되어야 하고, 이 클래스의 모든 메서드는 예외를 밖으로 던지지 않습니다.
+ *
+ * Redis 를 아예 띄우지 않은 배포(Infra enable_redis = false)에서는 {@code ticketing.stock.cache-enabled=false}로
+ * 캐시를 끕니다. 그러면 Redis 를 호출하지 않으므로, 없는 주소(localhost:6379)로 접속을 시도하며
+ * 호출마다 경고 로그를 남기는 일이 없습니다. (12/13 팀 부하 테스트에서 워커 로그가 1시간에 약 20만 줄 쌓였던 문제)
  */
 @Component
 @ConditionalOnProperty(name = "ticketing.storage", havingValue = TicketingProperties.DYNAMODB)
@@ -53,6 +57,8 @@ public class StockCache {
     private final StringRedisTemplate redis;
     private final Duration remainingTtl;
     private final Duration soldOutTtl;
+    /** false 면 Redis 를 전혀 호출하지 않음 (조회는 empty / 매진 아님, 쓰기는 무시) */
+    private final boolean enabled;
 
     public StockCache(StringRedisTemplate redis, TicketingProperties props) {
         this.redis = redis;
@@ -60,6 +66,14 @@ public class StockCache {
         // 매진 플래그도 같은 TTL. 복구 직후 늦게 도착한 markSoldOut 등으로 잘못 켜져도 TTL 안에 저절로 풀림.
         // 판매 여부는 항상 DynamoDB 조건부 쓰기가 판단하므로 플래그가 일찍 풀려도 초과 판매는 생기지 않음.
         this.soldOutTtl = remainingTtl;
+        this.enabled = props.stock().cacheEnabledOrDefault();
+        if (!enabled) {
+            log.info("Redis 캐시 꺼짐(ticketing.stock.cache-enabled=false): 잔여 재고·매진 플래그를 캐시하지 않고 DynamoDB 만 사용");
+        }
+    }
+
+    public boolean isEnabled() {
+        return enabled;
     }
 
     public static String remainingKey(String ticketItemId) {
@@ -72,6 +86,9 @@ public class StockCache {
 
     /** 캐시된 잔여 재고. 키가 없거나 Redis 오류면 empty */
     public Optional<Long> getRemaining(String ticketItemId) {
+        if (!enabled) {
+            return Optional.empty();
+        }
         try {
             String value = redis.opsForValue().get(remainingKey(ticketItemId));
             return value == null ? Optional.empty() : Optional.of(Long.parseLong(value));
@@ -83,6 +100,9 @@ public class StockCache {
 
     /** DynamoDB에서 다시 계산한 값을 TTL과 함께 저장 */
     public void setRemaining(String ticketItemId, long remaining) {
+        if (!enabled) {
+            return;
+        }
         try {
             redis.opsForValue().set(remainingKey(ticketItemId), Long.toString(remaining), remainingTtl);
         } catch (RuntimeException e) {
@@ -101,6 +121,9 @@ public class StockCache {
     }
 
     private void addIfExists(String ticketItemId, int delta) {
+        if (!enabled) {
+            return;
+        }
         try {
             redis.execute(INCR_IF_EXISTS, List.of(remainingKey(ticketItemId)), Integer.toString(delta));
         } catch (RuntimeException e) {
@@ -109,6 +132,9 @@ public class StockCache {
     }
 
     public boolean isSoldOut(String ticketItemId) {
+        if (!enabled) {
+            return false; // 플래그가 없으니 막지 않고 워커(DynamoDB)에게 판단을 넘김
+        }
         try {
             return Boolean.TRUE.equals(redis.hasKey(soldOutKey(ticketItemId)));
         } catch (RuntimeException e) {
@@ -118,6 +144,9 @@ public class StockCache {
     }
 
     public void markSoldOut(String ticketItemId) {
+        if (!enabled) {
+            return;
+        }
         try {
             redis.opsForValue().set(soldOutKey(ticketItemId), "1", soldOutTtl);
         } catch (RuntimeException e) {
@@ -127,6 +156,9 @@ public class StockCache {
 
     /** 재고가 복구돼 다시 팔 수 있게 됐을 때 호출 */
     public void clearSoldOut(String ticketItemId) {
+        if (!enabled) {
+            return;
+        }
         try {
             redis.delete(soldOutKey(ticketItemId));
         } catch (RuntimeException e) {

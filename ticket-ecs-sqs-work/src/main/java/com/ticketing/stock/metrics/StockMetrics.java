@@ -43,6 +43,8 @@ public class StockMetrics {
 
     public static final String DEDUCT = "stock_deduct";
     public static final String RESTORE = "stock_restore";
+    /** 재고 등록 한 번. quantity = 총 재고, shards = 샤드 수 → 대시보드의 오버셀링 검사(순판매량 ≤ 총 재고) 기준값 */
+    public static final String REGISTER = "stock_register";
 
     /** k6 실행 회차 ID 를 담는 MDC 키. API 필터(X-Run-Id 헤더)와 워커(SQS 메시지 속성 run_id)가 넣음 */
     public static final String RUN_ID_MDC_KEY = "runId";
@@ -66,6 +68,17 @@ public class StockMetrics {
 
     public StockMetricTrace startDeduct(String reservationId, String ticketItemId, int quantity) {
         return new StockMetricTrace(DEDUCT, reservationId, ticketItemId, quantity, System.nanoTime());
+    }
+
+    /**
+     * 재고 등록. 예매 ID 가 없어 reservation_id 는 생략됩니다. 등록이 성공했을 때만 {@code REGISTERED}로 남깁니다.
+     * 기존 열(ticket_item_id, quantity, shards)만 쓰므로 로그 테이블(app_metrics) 스키마를 바꾸지 않아도 됩니다.
+     */
+    public StockMetricTrace startRegister(String ticketItemId, int totalQuantity, int shardCount) {
+        StockMetricTrace t = new StockMetricTrace(REGISTER, null, ticketItemId, totalQuantity, System.nanoTime());
+        t.shards(shardCount);
+        t.attempt();
+        return t;
     }
 
     public StockMetricTrace startRestore(String reservationId, String reason) {

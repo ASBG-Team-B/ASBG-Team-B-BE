@@ -60,8 +60,9 @@ terraform apply -var enable_redis=false
 | 환경 변수 | 값 | 필수 | 설명 |
 | --- | --- | --- | --- |
 | `TICKETING_STORAGE` | `dynamodb` | ✅ | **모든 태스크가 같은 값**이어야 함. memory와 섞어 띄우면 재고 규칙이 달라짐 |
-| `REDIS_HOST` | ElastiCache 기본 엔드포인트 (예: `xxx.cache.amazonaws.com`) | ✅ | |
+| `REDIS_HOST` | ElastiCache 기본 엔드포인트 (예: `xxx.cache.amazonaws.com`) | ✅ (Redis 켤 때) | |
 | `REDIS_PORT` | `6379` | | 기본값 6379 |
+| `TICKETING_STOCK_CACHE_ENABLED` | Redis 켤 때 `true`, 끌 때 `false` | | 기본값 `true`. Redis 없이(Infra `enable_redis = false`) 띄우면 `false`로 둬야 없는 Redis(`localhost:6379`)에 접속을 시도하지 않음. 꺼도 예매·매진 판단은 DynamoDB로 그대로 되고, 매진 빠른 거절(409)만 없어짐 |
 | `DYNAMODB_ENDPOINT` | **비워 두기** | | 값이 있으면 그 주소(DynamoDB Local)로 접속. ECS에서는 넣지 않음 |
 | `TICKETING_METRICS_SERVICE` | API 서비스는 `api`, 워커 서비스는 `worker` | 권장 | 지표 로그의 `service` 필드. 비우면 HTTP 요청 안이면 `api`, 아니면 `worker`로 판단 |
 
