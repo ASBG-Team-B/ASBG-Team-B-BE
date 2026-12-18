@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.ticketing.common.exception.BusinessException;
@@ -30,8 +31,8 @@ import jakarta.validation.Valid;
  * <pre>
  * POST /api/admin/stocks                {"ticketItemId":"T100","totalQuantity":100,"shardCount":4}
  *   201 등록됨 / 400 값 오류 / 403 관리자 아님 / 409 이미 등록된 티켓
- * GET  /api/admin/stocks/{ticketItemId}
- *   200 등록 정보 + 실제 잔여 재고 / 403 관리자 아님 / 404 등록 안 됨
+ * GET  /api/admin/stocks/{ticketItemId}[?snapshot=true]
+ *   200 등록 정보 + 실제 잔여 재고 / 403 관리자 아님 / 404 등록 안 됨 / 503 (snapshot=true 인데 쓰기와 계속 겹침)
  * </pre>
  *
  * 권한은 다른 관리자 API(예매 수동 변경, DLQ)와 같이 {@link AdminGuard}(X-User-Role: ADMIN)로 확인합니다.
@@ -71,18 +72,27 @@ public class StockAdminController {
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.ok(body));
     }
 
+    /**
+     * @param snapshot false(기본): 화면 표시용. 샤드마다 일반 읽기라 판매 중에도 충돌로 실패하지 않지만,
+     *                 판매 중에는 한순간의 정확한 값이 아닐 수 있음.
+     *                 true: 모든 샤드를 한순간 기준(스냅샷)으로 읽음. k6 teardown 의 "재고 소진" 검증처럼
+     *                 정확한 값이 필요할 때 사용. 쓰기와 계속 겹치면 503(Retry-After)이므로 호출하는 쪽이 다시 시도.
+     */
     @GetMapping("/{ticketItemId}")
     public ApiResponse<StockResponse> get(
             @RequestHeader(value = "X-User-Role", required = false) String role,
-            @PathVariable String ticketItemId) {
+            @PathVariable String ticketItemId,
+            @RequestParam(defaultValue = "false") boolean snapshot) {
         AdminGuard.requireAdmin(role);
-        return ApiResponse.ok(load(ticketItemId));
+        return ApiResponse.ok(load(ticketItemId, snapshot));
     }
 
-    private StockResponse load(String ticketItemId) {
+    private StockResponse load(String ticketItemId, boolean snapshot) {
         StockInfo info = inventory.find(ticketItemId).orElseThrow(() ->
                 new BusinessException(ErrorCode.STOCK_NOT_FOUND, "재고가 등록되지 않은 티켓입니다: " + ticketItemId));
-        // 판매 중에도 조회가 실패하지 않도록 스냅샷(트랜잭션) 대신 일반 강한 일관 읽기로 합산 (표시용)
-        return StockResponse.of(info, inventory.sumRemainingForDisplay(ticketItemId));
+        long remaining = snapshot
+                ? inventory.sumRemainingFromDb(ticketItemId)       // 한순간 기준 (검증용)
+                : inventory.sumRemainingForDisplay(ticketItemId);  // 충돌 없는 일반 읽기 (표시용)
+        return StockResponse.of(info, remaining);
     }
 }

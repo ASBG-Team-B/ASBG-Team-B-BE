@@ -168,9 +168,12 @@ export default function (data) {
 
 export function teardown(data) {
   // 큐에 남은 메시지가 처리될 시간을 조금 기다린 뒤 실제 잔여 재고 확인
+  // snapshot=true: 모든 샤드를 한순간 기준으로 읽음. 기본(표시용) 조회는 샤드를 하나씩 읽어,
+  // 판매 중에는 실제로 0이 된 적이 없는데 0으로 보일 수 있어 "재고 소진" 검증에는 쓰지 않음.
+  // 쓰기와 겹쳐 503이 오면 아래 반복에서 다시 조회함
   let remaining = null;
   for (let i = 0; i < 20; i++) {
-    const res = http.get(`${BASE_URL}/api/admin/stocks/${data.ticketItemId}`,
+    const res = http.get(`${BASE_URL}/api/admin/stocks/${data.ticketItemId}?snapshot=true`,
       { headers: { 'X-User-Role': 'ADMIN', 'X-Run-Id': data.runId } });
     if (res.status === 200) {
       remaining = res.json('data.remaining');

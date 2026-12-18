@@ -57,6 +57,31 @@ class AdminStockReadDuringSalesTest extends DynamoTestBase {
     }
 
     @Test
+    void snapshot_true면_한순간_기준으로_읽고_쓰기와_계속_겹치면_503이라_k6가_다시_조회한다() throws Exception {
+        String ticket = newTicketId();
+        StockInventoryService conflicting = new StockInventoryService(snapshotAlwaysConflicts(), cache, props);
+        conflicting.initialize(ticket, 5, 2);
+        stockService.deduct(pending(ticket, 5), ticket, 5, paymentDeadline()); // 소진
+
+        // 스냅샷이 계속 충돌 → 503 (k6 teardown 은 200 이 아니면 다시 조회)
+        standalone(conflicting).perform(get("/api/admin/stocks/{id}", ticket).param("snapshot", "true")
+                        .header("X-User-Role", "ADMIN"))
+                .andExpect(status().isServiceUnavailable());
+
+        // 쓰기가 멈추면 스냅샷으로 정확히 0
+        standalone(new StockInventoryService(dynamo, cache, props))
+                .perform(get("/api/admin/stocks/{id}", ticket).param("snapshot", "true").header("X-User-Role", "ADMIN"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.remaining").value(0));
+    }
+
+    private static MockMvc standalone(StockInventoryService inventory) {
+        return MockMvcBuilders.standaloneSetup(new StockAdminController(inventory, new StockMetrics()))
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .build();
+    }
+
+    @Test
     void 표시용_합계는_스냅샷_합계와_같다() {
         String ticket = newTicketId();
         StockInventoryService inventory = new StockInventoryService(dynamo, cache, props);
