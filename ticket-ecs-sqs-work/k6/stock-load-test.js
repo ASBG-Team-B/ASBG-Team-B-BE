@@ -175,11 +175,10 @@ export function teardown(data) {
   for (let i = 0; i < 20; i++) {
     const res = http.get(`${BASE_URL}/api/admin/stocks/${data.ticketItemId}?snapshot=true`,
       { headers: { 'X-User-Role': 'ADMIN', 'X-Run-Id': data.runId } });
-    if (res.status === 200) {
-      remaining = res.json('data.remaining');
-      if (remaining === 0) {
-        break;
-      }
+    // 마지막 시도의 결과만 반영: 앞에서 200을 받았어도 마지막이 실패면 "조회 실패"로 판정 (오래된 값을 쓰지 않음)
+    remaining = res.status === 200 ? res.json('data.remaining') : null;
+    if (remaining === 0) {
+      break;
     }
     sleep(1);
   }
